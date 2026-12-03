@@ -1,6 +1,7 @@
 #ifndef AUDIO_SERVICE_H
 #define AUDIO_SERVICE_H
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -127,6 +128,10 @@ public:
     // BMO: loudness of the processed mic audio, 0 (quiet) .. 1 (loud speech), for the face's level
     // bars. 0 while voice processing is off.
     float GetInputLevel() const { return input_level_.load(std::memory_order_relaxed); }
+    // BMO: loudness of what the speaker is playing, in dBFS (kSilenceDb when nothing is), updated
+    // every 20 ms, for the face's lip-sync.
+    static constexpr float kSilenceDb = -100;
+    float GetOutputLevel() const { return output_level_.load(std::memory_order_relaxed); }
     bool IsIdle();
     bool IsPlaybackIdle();
     bool IsWakeWordRunning() const {
@@ -204,6 +209,18 @@ private:
     bool audio_engine_initialized_ = false;
     bool voice_detected_ = false;
     std::atomic<float> input_level_{0};
+    std::atomic<float> output_level_{kSilenceDb};
+    // BMO: output-task state behind output_level_ (see WriteOutput): the levels of the pieces still
+    // queued in the codec, when the last piece was written, and totals for the log.
+    std::array<float, 8> level_ring_{};
+    size_t level_ring_head_ = 0;
+    size_t level_ring_count_ = 0;
+    int64_t level_written_us_ = 0;
+    std::vector<int16_t> level_piece_;
+    uint32_t level_pieces_ = 0;
+    uint32_t level_voiced_ = 0;
+    float level_voiced_sum_db_ = 0;
+    float level_peak_db_ = kSilenceDb;
 #if CONFIG_USE_DEVICE_AEC
     bool device_aec_enabled_ = true;
 #else
@@ -218,6 +235,8 @@ private:
 
     void AudioInputTask();
     void AudioOutputTask();
+    void WriteOutput(std::vector<int16_t>& pcm);
+    void LogOutputLevel();
     void OpusCodecTask();
     void PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t>&& pcm);
     bool InitializeAudioEngine();

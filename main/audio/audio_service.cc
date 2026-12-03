@@ -33,16 +33,29 @@ namespace {
 constexpr float kLevelFloorDb = -55;
 constexpr float kLevelCeilDb = -15;
 
+// BMO: playback is written in pieces this long, each with its own level.
+constexpr int kOutputPieceMs = 20;
+// BMO: playback pieces quieter than this don't count towards the logged average.
+constexpr float kVoicedDb = -60;
+
+float RmsDb(const int16_t* pcm, size_t n) {
+    if (n == 0) {
+        return AudioService::kSilenceDb;
+    }
+    double sum = 0;
+    for (size_t i = 0; i < n; i++) {
+        sum += static_cast<double>(pcm[i]) * pcm[i];
+    }
+    const double rms = std::sqrt(sum / n) / 32768.0;
+    return rms > 0 ? std::max(AudioService::kSilenceDb, 20 * std::log10(static_cast<float>(rms)))
+                   : AudioService::kSilenceDb;
+}
+
 float SpeechLevel(const std::vector<int16_t>& pcm) {
     if (pcm.empty()) {
         return 0;
     }
-    double sum = 0;
-    for (int16_t s : pcm) {
-        sum += static_cast<double>(s) * s;
-    }
-    const double rms = std::sqrt(sum / pcm.size()) / 32768.0;
-    const float db = rms > 0 ? 20 * std::log10(static_cast<float>(rms)) : kLevelFloorDb;
+    const float db = RmsDb(pcm.data(), pcm.size());
     return std::clamp((db - kLevelFloorDb) / (kLevelCeilDb - kLevelFloorDb), 0.0f, 1.0f);
 }
 
@@ -372,7 +385,7 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
-        codec_->OutputData(task.pcm);
+        WriteOutput(task.pcm);
 
         /* Update the last output time */
         last_output_time_ = std::chrono::steady_clock::now();
@@ -394,12 +407,73 @@ void AudioService::AudioOutputTask() {
         audio_queue_cv_.notify_all();
         lock.unlock();
 
+        if (notify_drained) {
+            LogOutputLevel();
+        }
         if (notify_drained && callbacks_.on_playback_drained) {
             callbacks_.on_playback_drained();
         }
     }
 
     ESP_LOGW(TAG, "Audio output task stopped");
+}
+
+// BMO: writes the frame in kOutputPieceMs pieces. The codec's DMA buffers hold `lag` pieces ahead of
+// the speaker and each write blocks until there's room, so just before writing a piece, the piece
+// `lag` back is the one being heard: publish its level then.
+void AudioService::WriteOutput(std::vector<int16_t>& pcm) {
+    const int rate = codec_->output_sample_rate();
+    const size_t channels = std::max(1, codec_->output_channels());
+    const size_t piece = static_cast<size_t>(rate * kOutputPieceMs / 1000) * channels;
+    if (piece == 0) {
+        codec_->OutputData(pcm);
+        return;
+    }
+    const int buffered_ms = AUDIO_CODEC_DMA_DESC_NUM * AUDIO_CODEC_DMA_FRAME_NUM * 1000 / rate;
+    const size_t lag = std::min<size_t>(level_ring_.size() - 1,
+                                        (buffered_ms + kOutputPieceMs / 2) / kOutputPieceMs);
+    // After a gap longer than the buffers, the speaker has run dry: start again.
+    if (esp_timer_get_time() - level_written_us_ > (buffered_ms + kOutputPieceMs) * 1000) {
+        LogOutputLevel();
+        level_ring_count_ = 0;
+    }
+    for (size_t at = 0; at < pcm.size(); at += piece) {
+        const size_t n = std::min(piece, pcm.size() - at);
+        const float db = RmsDb(pcm.data() + at, n);
+        level_ring_[level_ring_head_] = db;
+        level_ring_head_ = (level_ring_head_ + 1) % level_ring_.size();
+        level_ring_count_ = std::min(level_ring_count_ + 1, level_ring_.size());
+        const float heard =
+            level_ring_count_ > lag
+                ? level_ring_[(level_ring_head_ + level_ring_.size() - 1 - lag) % level_ring_.size()]
+                : kSilenceDb;
+        output_level_.store(heard, std::memory_order_relaxed);
+
+        level_pieces_++;
+        level_peak_db_ = std::max(level_peak_db_, db);
+        if (db > kVoicedDb) {
+            level_voiced_++;
+            level_voiced_sum_db_ += db;
+        }
+
+        level_piece_.assign(pcm.begin() + at, pcm.begin() + at + n);
+        codec_->OutputData(level_piece_);
+        level_written_us_ = esp_timer_get_time();
+    }
+}
+
+// BMO: one line per stretch of playback, for tuning the lip-sync's dBFS range.
+void AudioService::LogOutputLevel() {
+    if (level_pieces_ == 0) {
+        return;
+    }
+    ESP_LOGI(TAG, "Playback level: %lu pieces, %lu voiced, mean %.1f dBFS, peak %.1f dBFS",
+             static_cast<unsigned long>(level_pieces_), static_cast<unsigned long>(level_voiced_),
+             level_voiced_ > 0 ? level_voiced_sum_db_ / level_voiced_ : kSilenceDb, level_peak_db_);
+    level_pieces_ = 0;
+    level_voiced_ = 0;
+    level_voiced_sum_db_ = 0;
+    level_peak_db_ = kSilenceDb;
 }
 
 void AudioService::OpusCodecTask() {
@@ -856,6 +930,8 @@ bool AudioService::MarkPlaybackDrainedLocked() {
         return false;
     }
     playback_drained_notified_ = true;
+    // BMO: nothing left to play, and no write in progress to publish another level.
+    output_level_.store(kSilenceDb, std::memory_order_relaxed);
     return true;
 }
 
