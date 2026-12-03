@@ -210,6 +210,13 @@ std::vector<Preset> BuildPresets() {
     f.curve = 0.7f;
     f.overlay = Overlay::kSparkle;
     p.push_back({"loving", f});
+
+    // Device-state faces without a mockup (not in kPresetNames).
+    f = n;
+    f.curve = 0.05f;
+    f.mouth_w = 52;
+    f.overlay = Overlay::kDots;
+    p.push_back({"connecting", f});
     return p;
 }
 
@@ -301,7 +308,19 @@ void FaceRenderer::Blit(lv_image_dsc_t* image, int32_t x, int32_t y, lv_color_t 
 }
 
 // Scanline fill (even-odd): exact horizontal coverage, 4 sub-scanlines per row.
-void FaceRenderer::Fill(const Points& poly, lv_color_t color, lv_opa_t opa) {
+const Points& FaceRenderer::Squashed(const Points& pts) {
+    if (squash_ == 1) {
+        return pts;
+    }
+    squashed_ = pts;
+    for (Point& p : squashed_) {
+        p.y = squash_y_ + (p.y - squash_y_) * squash_;
+    }
+    return squashed_;
+}
+
+void FaceRenderer::Fill(const Points& shape, lv_color_t color, lv_opa_t opa) {
+    const Points& poly = Squashed(shape);
     if (poly.size() < 3) {
         return;
     }
@@ -365,7 +384,8 @@ void FaceRenderer::Fill(const Points& poly, lv_color_t color, lv_opa_t opa) {
 }
 
 // Round-capped, round-joined stroke from the distance to the polyline.
-void FaceRenderer::Stroke(const Points& pts, float width, lv_color_t color, bool closed) {
+void FaceRenderer::Stroke(const Points& line, float width, lv_color_t color, bool closed) {
+    const Points& pts = Squashed(line);
     if (pts.size() < 2) {
         return;
     }
@@ -596,7 +616,10 @@ void FaceRenderer::Draw(lv_layer_t* layer, const lv_area_t& area, const Face& f)
         const Eye& eye = side < 0 ? f.left : f.right;
         const Brow& brow = side < 0 ? f.left_brow : f.right_brow;
         const float cx = kCenterX + side * kEyeDx + f.look_x + ox, cy = kEyeY + f.look_y + oy;
+        squash_ = eye.squash;
+        squash_y_ = cy;
         DrawEye(cx, cy, eye, side);
+        squash_ = 1;
         if (brow.shown) {
             DrawBrow(cx, cy, brow, side);
         }
@@ -607,7 +630,10 @@ void FaceRenderer::Draw(lv_layer_t* layer, const lv_area_t& area, const Face& f)
                  Hex(kCheekColor), static_cast<lv_opa_t>(153));
         }
     }
+    squash_ = f.mouth_squash;
+    squash_y_ = kMouthY + oy;
     DrawMouth(f, ox, oy);
+    squash_ = 1;
     DrawOverlay(f, ox, oy);
 }
 

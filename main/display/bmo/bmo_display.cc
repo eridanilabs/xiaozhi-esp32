@@ -55,6 +55,8 @@ void BmoDisplay::SetupUI() {
     motion_ = bmo::FaceMotion(esp_random());
     const uint32_t now = lv_tick_get();
     ApplyState(now);
+    motion_.StartWake(now);
+    UpdateFace(now);  // So the first frame already has the lids shut.
     stats_since_ = now;
     animate_timer_ = lv_timer_create(Animate, kAnimatePeriodMs, this);
     lv_display_add_event_cb(display_, OnRender, LV_EVENT_RENDER_START, this);
@@ -154,15 +156,36 @@ void BmoDisplay::ApplyColors() {
     lv_obj_invalidate(face_obj_);
 }
 
-// Call with the display lock held. The emotion's preset wins, except that the idle face gives way to
-// the device state's face (listening). State transitions are #51.
+// Call with the display lock held. A fatal error wins; then the emotion's face, except that the idle
+// face gives way to the device state's (the firmware sets `neutral` on most state changes).
 void BmoDisplay::ApplyState(uint32_t now) {
     const char* state = bmo::PresetFor(emotion_.c_str());
-    if (std::strcmp(state, "neutral") == 0 && device_state_ == kDeviceStateListening) {
-        state = "listening";
+    if (device_state_ == kDeviceStateFatalError) {
+        state = "error";
+    } else if (std::strcmp(state, "neutral") == 0) {
+        switch (device_state_) {
+            case kDeviceStateListening:
+                state = "listening";
+                break;
+            case kDeviceStateConnecting:
+            case kDeviceStateActivating:
+                state = "connecting";
+                break;
+            case kDeviceStateUpgrading:
+                state = "thinking";  // the upgrading face; progress is in the status text
+                break;
+            default:
+                break;
+        }
     }
     if (state_ == state) {
         return;
+    }
+    if (!state_.empty()) {  // not the first face
+        const bool slow = state_ == "sad" || std::strcmp(state, "sad") == 0;
+        motion_.StartTransition(face_, now,
+                                slow ? bmo::FaceMotion::kSlowTransitionLength
+                                     : bmo::FaceMotion::kTransitionLength);
     }
     state_ = state;
     bmo::FindPreset(state, &base_);

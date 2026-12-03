@@ -32,7 +32,12 @@ struct MotionOptions {
     bool level = false;  // the level bars follow the mic (listening)
     bool question = false;  // the "?" bobs and rocks (questioning)
     bool shake = false;  // the face shakes once when the state starts (error)
+    bool sweep = false;  // eyes sweep from side to side (connecting)
 };
+
+// The face `p` (0..1) of the way from `from` to `to`: numbers ease across; a different eye or mouth
+// shape squashes flat by the middle, swaps, and grows back; other switches happen at the middle.
+Face Blend(const Face& from, const Face& to, float p);
 
 // The motion for a preset name (unknown names get the idle face, so they move like it).
 MotionOptions MotionFor(const char* state);
@@ -78,6 +83,14 @@ public:
     static constexpr uint32_t kShakeSwing = 60;  // three swings: +8, -8, +8 px and back
     static constexpr uint32_t kShakeLength = 3 * kShakeSwing;
     static constexpr float kShakeX = 8;
+    static constexpr uint32_t kSweepPeriod = 1600;
+    static constexpr float kSweepX = 20;
+    static constexpr uint32_t kHeardEyesBack = 130;  // the end of the nod, back to the state
+    static constexpr uint32_t kTransitionLength = 180;
+    static constexpr uint32_t kSlowTransitionLength = 300;  // into or out of sad
+    static constexpr uint32_t kWakeDelay = 300;
+    static constexpr uint32_t kWakeOpen = 400;
+    static constexpr uint32_t kWakeBlink = 250;  // after the eyes are open
 
     explicit FaceMotion(uint32_t seed = 1) : random_(seed) {}
 
@@ -91,10 +104,17 @@ public:
     // Plays the heard nod from `now`: happy eyes and a big smile over the face for kHeardLength.
     void StartHeard(uint32_t now);
 
+    // Eases from `from` (the face last shown) to the new state's face over `length`.
+    void StartTransition(const Face& from, uint32_t now, uint32_t length);
+
+    // Wakes up from `now`: eyes shut, then they open and blink once (the device starting).
+    void StartWake(uint32_t now);
+
     // Writes the motion at `now` over `face`: lowers both lids for a blink, adds the glance to
     // `look_x`/`look_y` and the bob (whole pixels, so a still face isn't redrawn) to `offset_y`,
-    // moves `look_x` for the dart, sets `dots`, `level` and the "?"'s `mark_dy`/`mark_angle`, adds
-    // the shake to `offset_x`, and plays the heard nod.
+    // moves `look_x` for the dart and sweep, sets `dots`, `level` and the "?"'s
+    // `mark_dy`/`mark_angle`, adds the shake to `offset_x`, closes the lids while waking, blends in
+    // from the previous state during a transition, and plays the heard nod.
     void Apply(uint32_t now, Face* face);
 
 private:
@@ -115,6 +135,13 @@ private:
     bool heard_ = false;
     uint32_t shake_at_ = 0;
     bool shaking_ = false;
+    uint32_t sweep_since_ = 0;
+    Face from_;  // the transition's start
+    uint32_t transition_at_ = 0;
+    uint32_t transition_length_ = 0;
+    bool transitioning_ = false;
+    uint32_t wake_at_ = 0;
+    bool waking_ = false;
 
     void ScheduleBlink(uint32_t after);
     void ScheduleGlance(uint32_t after);

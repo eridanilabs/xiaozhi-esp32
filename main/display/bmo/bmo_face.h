@@ -30,6 +30,7 @@ struct Eye {
     EyeShape shape = EyeShape::kOval;
     float lid = 0;   // 0 open .. 1 closed
     float tilt = 0;  // degrees; + droops the outer corner (sad), - the inner (angry)
+    float squash = 1;  // height scale around the centre, for changes of shape (1 as designed)
 
     bool operator==(const Eye&) const = default;
 };
@@ -60,6 +61,7 @@ struct Face {
     float curve = 0.45f;  // smile/frown: sagitta = 26 px x curve (negative bows up)
     float open = 0;       // open/grin/o/tongue: 0..1
     float mouth_dx = 0;
+    float mouth_squash = 1;  // as Eye::squash, around the mouth line
     float offset_x = 0;  // whole face
     float offset_y = 0;
     bool cheeks = false;
@@ -72,9 +74,10 @@ struct Face {
     bool operator==(const Face&) const = default;
 };
 
-// The spec's states (docs/face/<name>.svg), face part only. Returns false for an unknown name.
+// The spec's states (docs/face/<name>.svg), face part only, and the device-state faces that have no
+// mockup ("connecting"). Returns false for an unknown name.
 bool FindPreset(const char* name, Face* face);
-extern const char* const kPresetNames[];
+extern const char* const kPresetNames[];  // the mockups' states
 extern const size_t kPresetCount;
 
 // The preset for an emotion or alert icon name (docs/face-design.md, Emotion mapping): a preset's
@@ -121,6 +124,11 @@ private:
     size_t used_ = 0;
     std::vector<float> coverage_;
     std::vector<float> crossings_;
+    float squash_ = 1;  // Fill and Stroke scale heights by this around squash_y_
+    float squash_y_ = 0;
+    std::vector<Point> squashed_;
+
+    const std::vector<Point>& Squashed(const std::vector<Point>& pts);
 
     uint8_t* NewMask(int32_t w, int32_t h, lv_image_dsc_t** image);
     void Blit(lv_image_dsc_t* image, int32_t x, int32_t y, lv_color_t color, lv_opa_t opa);

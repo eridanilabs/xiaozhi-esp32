@@ -40,7 +40,68 @@ float ShakeX(uint32_t t) {
     return 0;
 }
 
+float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+
+constexpr float kSquashMin = 0.1f;  // a 46 px eye is about 4 px high at the swap
+
+// The squash for a change of shape `p` of the way through: flat by the middle, back by the end.
+float SquashAt(float p) {
+    return p < 0.5f ? Lerp(1, kSquashMin, Ease(2 * p)) : Lerp(kSquashMin, 1, Ease(2 * p - 1));
+}
+
+Eye BlendEye(const Eye& a, const Eye& b, float p) {
+    if (a.shape != b.shape) {
+        Eye e = p < 0.5f ? a : b;
+        e.squash *= SquashAt(p);
+        return e;
+    }
+    const float t = Ease(p);
+    Eye e = b;
+    e.w = Lerp(a.w, b.w, t);
+    e.h = Lerp(a.h, b.h, t);
+    e.lid = Lerp(a.lid, b.lid, t);
+    e.tilt = Lerp(a.tilt, b.tilt, t);
+    e.squash = Lerp(a.squash, b.squash, t);
+    return e;
+}
+
+Brow BlendBrow(const Brow& a, const Brow& b, float p) {
+    if (a.shown != b.shown) {
+        return p < 0.5f ? a : b;
+    }
+    const float t = Ease(p);
+    Brow r = b;
+    r.dy = Lerp(a.dy, b.dy, t);
+    r.angle = Lerp(a.angle, b.angle, t);
+    r.w = Lerp(a.w, b.w, t);
+    return r;
+}
+
 }  // namespace
+
+Face Blend(const Face& a, const Face& b, float p) {
+    p = std::clamp(p, 0.0f, 1.0f);
+    const float t = Ease(p);
+    Face f = p < 0.5f ? a : b;  // the overlay and its motion, cheeks, and a changing mouth shape
+    f.left = BlendEye(a.left, b.left, p);
+    f.right = BlendEye(a.right, b.right, p);
+    f.left_brow = BlendBrow(a.left_brow, b.left_brow, p);
+    f.right_brow = BlendBrow(a.right_brow, b.right_brow, p);
+    f.look_x = Lerp(a.look_x, b.look_x, t);
+    f.look_y = Lerp(a.look_y, b.look_y, t);
+    f.offset_x = Lerp(a.offset_x, b.offset_x, t);
+    f.offset_y = Lerp(a.offset_y, b.offset_y, t);
+    if (a.mouth != b.mouth) {
+        f.mouth_squash *= SquashAt(p);
+    } else {
+        f.mouth_w = Lerp(a.mouth_w, b.mouth_w, t);
+        f.curve = Lerp(a.curve, b.curve, t);
+        f.open = Lerp(a.open, b.open, t);
+        f.mouth_dx = Lerp(a.mouth_dx, b.mouth_dx, t);
+        f.mouth_squash = Lerp(a.mouth_squash, b.mouth_squash, t);
+    }
+    return f;
+}
 
 uint32_t Random::Next() {
     state_ ^= state_ << 13;
@@ -71,6 +132,9 @@ MotionOptions MotionFor(const char* state) {
     if (std::strcmp(state, "error") == 0) {
         return {.shake = true};  // x eyes don't blink
     }
+    if (std::strcmp(state, "connecting") == 0) {
+        return {.blink = true, .dots = true, .sweep = true};
+    }
     Face face;
     if (std::strcmp(state, "neutral") == 0 || !FindPreset(state, &face)) {
         return {.blink = true, .glance = true, .bob = true};
@@ -93,7 +157,22 @@ void FaceMotion::SetOptions(const MotionOptions& options, uint32_t now) {
         shake_at_ = now;
         shaking_ = true;
     }
+    if (options.sweep && !options_.sweep) sweep_since_ = now;
     options_ = options;
+}
+
+void FaceMotion::StartTransition(const Face& from, uint32_t now, uint32_t length) {
+    from_ = from;
+    transition_at_ = now;
+    transition_length_ = std::max<uint32_t>(length, 1);
+    transitioning_ = true;
+}
+
+void FaceMotion::StartWake(uint32_t now) {
+    wake_at_ = now;
+    waking_ = true;
+    blink_at_ = now + kWakeDelay + kWakeOpen + kWakeBlink;
+    double_blink_ = false;
 }
 
 void FaceMotion::StartHeard(uint32_t now) {
@@ -106,6 +185,17 @@ void FaceMotion::Apply(uint32_t now, Face* face) {
         const float lid = BlinkLid(now);
         face->left.lid = std::max(face->left.lid, lid);
         face->right.lid = std::max(face->right.lid, lid);
+    }
+    if (waking_) {
+        const uint32_t t = now - wake_at_;
+        if (t >= kWakeDelay + kWakeOpen) {
+            waking_ = false;
+        } else {
+            const float lid =
+                t < kWakeDelay ? 1 : 1 - Ease(static_cast<float>(t - kWakeDelay) / kWakeOpen);
+            face->left.lid = std::max(face->left.lid, lid);
+            face->right.lid = std::max(face->right.lid, lid);
+        }
     }
     if (options_.glance) {
         const float a = GlanceAmount(now);
@@ -123,6 +213,10 @@ void FaceMotion::Apply(uint32_t now, Face* face) {
         const float to = jump % 2 == 0 ? kDartX : -kDartX;
         const float from = jump == 0 ? face->look_x : -to;
         face->look_x = from + (to - from) * Ease(static_cast<float>(t % kDartPeriod) / kDartMove);
+    }
+    if (options_.sweep) {
+        const float a = 2 * kPi * static_cast<float>((now - sweep_since_) % kSweepPeriod) / kSweepPeriod;
+        face->look_x += kSweepX * std::sin(a);
     }
     if (options_.dots) {
         // -1 (none raised) .. 3 (none): each dot rises and falls in turn, kDotStep apart.
@@ -147,6 +241,15 @@ void FaceMotion::Apply(uint32_t now, Face* face) {
         face->mark_dy = std::round(kQuestionBob * std::sin(a));
         face->mark_angle = std::round(kQuestionTilt * std::cos(a));
     }
+    if (transitioning_) {
+        const uint32_t t = now - transition_at_;
+        if (t >= transition_length_) {
+            transitioning_ = false;
+        } else {
+            *face = Blend(from_, *face, static_cast<float>(t) / transition_length_);
+        }
+    }
+    // After the blend, so a change into error still shakes at full size.
     if (options_.shake && shaking_) {
         const uint32_t t = now - shake_at_;
         if (t >= kShakeLength) {
@@ -160,21 +263,27 @@ void FaceMotion::Apply(uint32_t now, Face* face) {
         if (t >= kHeardLength) {
             heard_ = false;
         } else {
-            // Over whatever is showing: the heard preset's eyes and mouth, eyes ahead, and a nod.
+            // Over whatever is showing: the heard preset's eyes and mouth, eyes ahead, and a nod;
+            // then back to what's showing over kHeardEyesBack.
             Face heard;
             FindPreset("heard", &heard);
-            face->left = heard.left;
-            face->right = heard.right;
-            face->left_brow = heard.left_brow;
-            face->right_brow = heard.right_brow;
-            face->look_x = heard.look_x;
-            face->look_y = heard.look_y;
-            face->mouth = heard.mouth;
-            face->mouth_w = heard.mouth_w;
-            face->curve = heard.curve;
-            face->open = heard.open;
-            face->mouth_dx = heard.mouth_dx;
-            face->offset_y += kHeardNod * Envelope(t, kHeardNodDown, 0, kHeardNodUp);
+            Face over = *face;
+            over.left = heard.left;
+            over.right = heard.right;
+            over.left_brow = heard.left_brow;
+            over.right_brow = heard.right_brow;
+            over.look_x = heard.look_x;
+            over.look_y = heard.look_y;
+            over.mouth = heard.mouth;
+            over.mouth_w = heard.mouth_w;
+            over.curve = heard.curve;
+            over.open = heard.open;
+            over.mouth_dx = heard.mouth_dx;
+            over.mouth_squash = heard.mouth_squash;
+            over.offset_y += kHeardNod * Envelope(t, kHeardNodDown, 0, kHeardNodUp);
+            const uint32_t back = kHeardLength - kHeardEyesBack;
+            *face = t < back ? over
+                             : Blend(over, *face, static_cast<float>(t - back) / kHeardEyesBack);
         }
     }
 }
