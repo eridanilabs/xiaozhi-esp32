@@ -4,8 +4,6 @@
 
 #include <initializer_list>
 
-#include "bmo_face.h"
-
 #define TAG "BmoDisplay"
 
 // The LVGL lock is recursive. Each override holds it across the base call and the BMO fix-up, so
@@ -24,14 +22,14 @@ void BmoDisplay::SetupUI() {
     lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
 
-    face_ = lv_obj_create(lv_screen_active());
-    lv_obj_remove_style_all(face_);
-    lv_obj_set_size(face_, LV_HOR_RES, LV_VER_RES);
-    lv_obj_remove_flag(face_, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE |
+    face_obj_ = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(face_obj_);
+    lv_obj_set_size(face_obj_, LV_HOR_RES, LV_VER_RES);
+    lv_obj_remove_flag(face_obj_, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE |
                                                          LV_OBJ_FLAG_SCROLLABLE));
-    lv_obj_add_event_cb(face_, DrawFace, LV_EVENT_DRAW_MAIN, this);
+    lv_obj_add_event_cb(face_obj_, DrawFace, LV_EVENT_DRAW_MAIN, this);
     // Just above the background container, below the status bar and subtitles.
-    lv_obj_move_to_index(face_, lv_obj_get_index(container_) + 1);
+    lv_obj_move_to_index(face_obj_, lv_obj_get_index(container_) + 1);
 
     ApplyColors();
     ESP_LOGI(TAG, "BMO face ready");
@@ -43,9 +41,11 @@ bool BmoDisplay::SetEmotion(const char* emotion) {
     }
     ESP_LOGI(TAG, "emotion: %s", emotion);
     DisplayLockGuard lock(this);
-    emotion_ = emotion;
-    if (face_ != nullptr) {
-        lv_obj_invalidate(face_);
+    if (!bmo::FindPreset(emotion, &face_)) {
+        bmo::FindPreset("neutral", &face_);
+    }
+    if (face_obj_ != nullptr) {
+        lv_obj_invalidate(face_obj_);
     }
     // Every name gets a face (unknown ones show the idle face), so the request is always honoured.
     return true;
@@ -67,7 +67,7 @@ void BmoDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
 
 // Call with the display lock held.
 void BmoDisplay::ApplyColors() {
-    if (face_ == nullptr) {
+    if (face_obj_ == nullptr) {
         return;  // before SetupUI
     }
     const lv_color_t screen = lv_color_hex(bmo::kScreenColor);
@@ -92,11 +92,13 @@ void BmoDisplay::ApplyColors() {
             lv_obj_set_style_text_color(label, ink, 0);
         }
     }
-    lv_obj_invalidate(face_);
+    lv_obj_invalidate(face_obj_);
 }
 
+// Runs in the LVGL task with the display lock held.
 void BmoDisplay::DrawFace(lv_event_t* e) {
+    auto* self = static_cast<BmoDisplay*>(lv_event_get_user_data(e));
     lv_area_t area;
     lv_obj_get_coords(lv_event_get_target_obj(e), &area);
-    bmo::DrawFace(lv_event_get_layer(e), area);
+    self->renderer_.Draw(lv_event_get_layer(e), area, self->face_);
 }

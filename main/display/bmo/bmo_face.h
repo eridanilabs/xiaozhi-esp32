@@ -3,16 +3,104 @@
 
 #include <lvgl.h>
 
-// LVGL-only face drawing (no ESP-IDF), so the host preview tool can render the same code.
-// Design: docs/face-design.md in eridanilabs/bmo.
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <vector>
+
+// LVGL-only face model and renderer (no ESP-IDF), so the host preview tool renders the same code.
+// Design: docs/face-design.md in eridanilabs/bmo; docs/face/mockups.py draws the same model as SVG.
 namespace bmo {
 
+// Palette.
 constexpr uint32_t kScreenColor = 0x9FE2BF;
 constexpr uint32_t kInkColor = 0x1D2B28;
+constexpr uint32_t kMouthColor = 0x24564A;
+constexpr uint32_t kTongueColor = 0x5FB38C;
+constexpr uint32_t kCheekColor = 0xF4A3A3;
+constexpr uint32_t kTearColor = 0x5AA9E6;
 constexpr uint32_t kBandColor = 0x86CFAE;
+constexpr uint32_t kAlertColor = 0xC8463D;
 
-// Draws the face into `layer`, laid out for a 480x480 area at `area`.
-void DrawFace(lv_layer_t* layer, const lv_area_t& area);
+enum class EyeShape : uint8_t { kOval, kWide, kHappy, kLine, kX };
+
+struct Eye {
+    float w = 34;
+    float h = 46;
+    EyeShape shape = EyeShape::kOval;
+    float lid = 0;   // 0 open .. 1 closed
+    float tilt = 0;  // degrees; + droops the outer corner (sad), - the inner (angry)
+};
+
+struct Brow {
+    bool shown = false;
+    float dy = -48;    // from the eye centre
+    float angle = 0;   // degrees; + raises the outer end
+    float w = 40;
+};
+
+enum class MouthShape : uint8_t { kSmile, kFrown, kOpen, kGrin, kO, kWavy, kTongue };
+
+enum class Overlay : uint8_t { kNone, kDots, kLevel, kQuestion, kZzz, kTear, kSparkle };
+
+// Everything the face can show. States are values of this struct; animations interpolate them.
+struct Face {
+    Eye left;
+    Eye right;
+    float look_x = 0;  // moves both eyes and brows
+    float look_y = 0;
+    Brow left_brow;
+    Brow right_brow;
+    MouthShape mouth = MouthShape::kSmile;
+    float mouth_w = 96;
+    float curve = 0.45f;  // smile/frown: sagitta = 26 px x curve (negative bows up)
+    float open = 0;       // open/grin/o/tongue: 0..1
+    float mouth_dx = 0;
+    float offset_x = 0;  // whole face
+    float offset_y = 0;
+    bool cheeks = false;
+    Overlay overlay = Overlay::kNone;
+};
+
+// The spec's states (docs/face/<name>.svg), face part only. Returns false for an unknown name.
+bool FindPreset(const char* name, Face* face);
+extern const char* const kPresetNames[];
+extern const size_t kPresetCount;
+
+// Draws a Face into an LVGL layer, laid out for a 480x480 area. Call from an LV_EVENT_DRAW_MAIN
+// handler. Filled shapes and strokes are rasterised here into anti-aliased A8 masks (LVGL has no
+// ellipses or paths without its vector backend); the masks live until the next Draw, which is after
+// LVGL has rendered them. Relies on LVGL's image cache being off (LV_CACHE_DEF_SIZE 0), since the
+// mask buffers are reused.
+class FaceRenderer {
+public:
+    void Draw(lv_layer_t* layer, const lv_area_t& area, const Face& face);
+
+    struct Point {
+        float x;
+        float y;
+    };
+
+private:
+    lv_layer_t* layer_ = nullptr;
+    int32_t origin_x_ = 0;
+    int32_t origin_y_ = 0;
+    std::vector<std::vector<uint8_t>> masks_;
+    std::deque<lv_image_dsc_t> images_;
+    size_t used_ = 0;
+    std::vector<float> coverage_;
+    std::vector<float> crossings_;
+
+    uint8_t* NewMask(int32_t w, int32_t h, lv_image_dsc_t** image);
+    void Blit(lv_image_dsc_t* image, int32_t x, int32_t y, lv_color_t color, lv_opa_t opa);
+    void Fill(const std::vector<Point>& poly, lv_color_t color, lv_opa_t opa = LV_OPA_COVER);
+    void Stroke(const std::vector<Point>& pts, float width, lv_color_t color, bool closed = false);
+
+    void DrawEye(float cx, float cy, const Eye& eye, int side);
+    void DrawBrow(float cx, float cy, const Brow& brow, int side);
+    void DrawMouth(const Face& face, float ox, float oy);
+    void DrawOverlay(const Face& face, float ox, float oy);
+};
 
 }  // namespace bmo
 

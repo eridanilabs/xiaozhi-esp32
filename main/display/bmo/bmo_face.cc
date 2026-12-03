@@ -2,70 +2,571 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace bmo {
 namespace {
 
-constexpr int32_t kEyeY = 190;
-constexpr int32_t kEyeDx = 75;
-constexpr int32_t kEyeW = 34;
-constexpr int32_t kEyeH = 46;
-constexpr int32_t kMouthY = 270;
-constexpr int32_t kMouthW = 96;
-constexpr float kMouthCurve = 0.45f;  // sagitta = 26 px x curve
-constexpr int32_t kStroke = 9;
+using Point = FaceRenderer::Point;
+using Points = std::vector<Point>;
 
-void DrawEllipse(lv_layer_t* layer, int32_t cx, int32_t cy, int32_t w, int32_t h,
-                 lv_color_t color) {
-    lv_draw_rect_dsc_t dsc;
-    lv_draw_rect_dsc_init(&dsc);
-    dsc.bg_color = color;
-    dsc.radius = LV_RADIUS_CIRCLE;
-    lv_area_t area = {cx - w / 2, cy - h / 2, cx - w / 2 + w - 1, cy - h / 2 + h - 1};
-    lv_draw_rect(layer, &dsc, &area);
+// Geometry (docs/face-design.md, "Geometry").
+constexpr float kCenterX = 240;
+constexpr float kEyeY = 190;
+constexpr float kEyeDx = 75;  // half the distance between eye centres
+constexpr float kMouthY = 270;
+constexpr float kPi = 3.14159265f;
+
+lv_color_t Hex(uint32_t c) { return lv_color_hex(c); }
+
+// INK at `opa` over the plain SCREEN background, as one solid colour (strokes that overlap
+// themselves would darken at the joins if drawn translucent).
+lv_color_t Faded(float opa) {
+    return lv_color_mix(Hex(kInkColor), Hex(kScreenColor),
+                        static_cast<uint8_t>(std::lround(std::clamp(opa, 0.0f, 1.0f) * 255)));
 }
 
-// A stroked arc through (cx - w/2, cy) and (cx + w/2, cy) that dips `sag` px in the middle
-// (negative bows up, for a frown).
-void DrawSmile(lv_layer_t* layer, int32_t cx, int32_t cy, int32_t w, float sag, int32_t stroke,
-               lv_color_t color) {
-    if (std::fabs(sag) < 1.0f) {
-        sag = sag < 0 ? -1.0f : 1.0f;  // keep the radius finite; 1 px reads as flat
+void AddQuad(Points& pts, Point p0, Point c, Point p1, int steps = 16) {
+    for (int i = pts.empty() ? 0 : 1; i <= steps; i++) {
+        float t = static_cast<float>(i) / steps, u = 1 - t;
+        pts.push_back({u * u * p0.x + 2 * u * t * c.x + t * t * p1.x,
+                       u * u * p0.y + 2 * u * t * c.y + t * t * p1.y});
     }
-    float s = std::fabs(sag);
-    float half = w / 2.0f;
-    float r = (half * half + s * s) / (2 * s);
-    float sweep = std::asin(std::min(1.0f, half / r)) * 180.0f / static_cast<float>(M_PI);
-    lv_draw_arc_dsc_t dsc;
-    lv_draw_arc_dsc_init(&dsc);
-    dsc.color = color;
-    dsc.width = stroke;
-    dsc.rounded = 1;
-    // lv_draw_arc's radius is the outer edge; centre the stroke on the curve.
-    dsc.radius = static_cast<uint16_t>(std::lround(r + stroke / 2.0f));
-    if (sag > 0) {  // centre above the mouth, arc at the bottom (90 deg is 6 o'clock)
-        dsc.center = {cx, static_cast<int32_t>(std::lround(cy + s - r))};
-        dsc.start_angle = 90 - sweep;
-        dsc.end_angle = 90 + sweep;
-    } else {
-        dsc.center = {cx, static_cast<int32_t>(std::lround(cy - s + r))};
-        dsc.start_angle = 270 - sweep;
-        dsc.end_angle = 270 + sweep;
+}
+
+// Elliptical arc from angle a0 to a1 (radians, y down: +pi/2 is the bottom).
+void AddArc(Points& pts, float cx, float cy, float rx, float ry, float a0, float a1) {
+    int steps = std::max(8, static_cast<int>(std::ceil(std::fabs(a1 - a0) * std::max(rx, ry) / 3)));
+    for (int i = 0; i <= steps; i++) {
+        float a = a0 + (a1 - a0) * i / steps;
+        pts.push_back({cx + rx * std::cos(a), cy + ry * std::sin(a)});
     }
-    lv_draw_arc(layer, &dsc);
+}
+
+Points Ellipse(float cx, float cy, float rx, float ry) {
+    Points pts;
+    AddArc(pts, cx, cy, rx, ry, 0, 2 * kPi);
+    pts.pop_back();  // same as the first point
+    return pts;
+}
+
+Points RoundRect(float x, float y, float w, float h, float r) {
+    r = std::min({r, w / 2, h / 2});
+    Points pts;
+    AddArc(pts, x + w - r, y + r, r, r, -kPi / 2, 0);
+    AddArc(pts, x + w - r, y + h - r, r, r, 0, kPi / 2);
+    AddArc(pts, x + r, y + h - r, r, r, kPi / 2, kPi);
+    AddArc(pts, x + r, y + r, r, r, kPi, 1.5f * kPi);
+    return pts;
+}
+
+float SegmentDistance2(Point p, Point a, Point b) {
+    float dx = b.x - a.x, dy = b.y - a.y;
+    float len2 = dx * dx + dy * dy;
+    float t = len2 > 0 ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0f, 1.0f) : 0;
+    float ex = a.x + t * dx - p.x, ey = a.y + t * dy - p.y;
+    return ex * ex + ey * ey;
+}
+
+struct Preset {
+    const char* name;
+    Face face;
+};
+
+Eye MakeEye(float w, float h, EyeShape shape = EyeShape::kOval, float lid = 0, float tilt = 0) {
+    Eye e;
+    e.w = w;
+    e.h = h;
+    e.shape = shape;
+    e.lid = lid;
+    e.tilt = tilt;
+    return e;
+}
+
+Brow MakeBrow(float dy, float angle) {
+    Brow b;
+    b.shown = true;
+    b.dy = dy;
+    b.angle = angle;
+    return b;
+}
+
+// Mirrors STATES in docs/face/mockups.py.
+std::vector<Preset> BuildPresets() {
+    const Face n;
+    const Eye wide = MakeEye(40, 58, EyeShape::kWide);
+    const Eye happy = MakeEye(34, 46, EyeShape::kHappy);
+    const Eye sad = MakeEye(34, 42, EyeShape::kOval, 0.15f, 18);
+    std::vector<Preset> p;
+    Face f;
+
+    p.push_back({"neutral", n});
+
+    f = n;
+    f.left = f.right = wide;
+    f.overlay = Overlay::kLevel;
+    f.mouth = MouthShape::kO;
+    f.open = 0.1f;
+    p.push_back({"listening", f});
+
+    f = n;
+    f.left = f.right = happy;
+    f.offset_y = 10;
+    f.curve = 0.8f;
+    p.push_back({"heard", f});
+
+    f = n;
+    f.look_x = 14;
+    f.look_y = -14;
+    f.curve = 0.05f;
+    f.mouth_w = 52;
+    f.mouth_dx = 16;
+    f.overlay = Overlay::kDots;
+    p.push_back({"thinking", f});
+
+    f = n;
+    f.mouth = MouthShape::kOpen;
+    f.open = 0.7f;
+    p.push_back({"speaking", f});
+
+    f = n;
+    f.right = MakeEye(38, 56);
+    f.left_brow = MakeBrow(-40, -6);
+    f.right_brow = MakeBrow(-62, 14);
+    f.mouth = MouthShape::kWavy;
+    f.mouth_w = 52;
+    f.mouth_dx = 10;
+    f.overlay = Overlay::kQuestion;
+    p.push_back({"questioning", f});
+
+    f = n;
+    f.left = f.right = happy;
+    f.mouth = MouthShape::kGrin;
+    f.open = 0.4f;
+    f.cheeks = true;
+    p.push_back({"happy", f});
+
+    f = n;
+    f.left = f.right = sad;
+    f.look_y = 8;
+    f.mouth = MouthShape::kFrown;
+    f.curve = -0.55f;
+    f.mouth_w = 80;
+    p.push_back({"sad", f});
+
+    f = n;
+    f.left = f.right = sad;
+    f.look_y = 8;
+    f.mouth = MouthShape::kWavy;
+    f.mouth_w = 64;
+    f.overlay = Overlay::kTear;
+    p.push_back({"crying", f});
+
+    f = n;
+    f.left = f.right = MakeEye(34, 46, EyeShape::kX);
+    f.mouth = MouthShape::kWavy;
+    f.mouth_w = 60;
+    p.push_back({"error", f});
+
+    f = n;
+    f.left = f.right = MakeEye(34, 46, EyeShape::kLine);
+    f.mouth = MouthShape::kO;
+    f.overlay = Overlay::kZzz;
+    p.push_back({"sleepy", f});
+
+    f = n;
+    f.left = f.right = wide;
+    f.mouth = MouthShape::kO;
+    f.open = 1;
+    p.push_back({"surprised", f});
+
+    f = n;
+    f.left = f.right = MakeEye(34, 40, EyeShape::kOval, 0.1f, -20);
+    f.left_brow = f.right_brow = MakeBrow(-36, 22);
+    f.mouth = MouthShape::kFrown;
+    f.curve = -0.3f;
+    f.mouth_w = 70;
+    p.push_back({"angry", f});
+
+    f = n;
+    f.right = happy;
+    f.curve = 0.7f;
+    f.overlay = Overlay::kSparkle;
+    p.push_back({"winking", f});
+
+    f = n;
+    f.left = MakeEye(42, 58);
+    f.right = MakeEye(26, 34);
+    f.mouth = MouthShape::kTongue;
+    f.open = 0.2f;
+    p.push_back({"silly", f});
+
+    f = n;
+    f.left = f.right = happy;
+    f.cheeks = true;
+    f.curve = 0.7f;
+    f.overlay = Overlay::kSparkle;
+    p.push_back({"loving", f});
+    return p;
+}
+
+const std::vector<Preset>& Presets() {
+    static const std::vector<Preset> presets = BuildPresets();
+    return presets;
 }
 
 }  // namespace
 
-void DrawFace(lv_layer_t* layer, const lv_area_t& area) {
-    const lv_color_t ink = lv_color_hex(kInkColor);
-    const int32_t cx = area.x1 + lv_area_get_width(&area) / 2;
-    const int32_t y0 = area.y1;
+const char* const kPresetNames[] = {"neutral", "listening", "heard",  "thinking", "speaking",
+                                    "questioning", "happy", "sad",   "crying",   "error",
+                                    "sleepy",  "surprised", "angry", "winking",  "silly",
+                                    "loving"};
+const size_t kPresetCount = sizeof(kPresetNames) / sizeof(kPresetNames[0]);
 
-    // Placeholder: the neutral face for every emotion. The parametric renderer replaces this (#49).
-    DrawEllipse(layer, cx - kEyeDx, y0 + kEyeY, kEyeW, kEyeH, ink);
-    DrawEllipse(layer, cx + kEyeDx, y0 + kEyeY, kEyeW, kEyeH, ink);
-    DrawSmile(layer, cx, y0 + kMouthY, kMouthW, kMouthCurve * 26, kStroke, ink);
+bool FindPreset(const char* name, Face* face) {
+    if (name == nullptr) {
+        return false;
+    }
+    for (const auto& p : Presets()) {
+        if (std::strcmp(p.name, name) == 0) {
+            *face = p.face;
+            return true;
+        }
+    }
+    return false;
+}
+
+uint8_t* FaceRenderer::NewMask(int32_t w, int32_t h, lv_image_dsc_t** image) {
+    if (used_ == masks_.size()) {
+        masks_.emplace_back();
+        images_.emplace_back();
+    }
+    auto& buf = masks_[used_];
+    buf.assign(static_cast<size_t>(w) * h, 0);
+    lv_image_dsc_t* img = &images_[used_];
+    used_++;
+    std::memset(img, 0, sizeof(*img));
+    img->header.magic = LV_IMAGE_HEADER_MAGIC;
+    img->header.cf = LV_COLOR_FORMAT_A8;
+    img->header.w = w;
+    img->header.h = h;
+    img->header.stride = w;
+    img->data_size = buf.size();
+    img->data = buf.data();
+    *image = img;
+    return buf.data();
+}
+
+void FaceRenderer::Blit(lv_image_dsc_t* image, int32_t x, int32_t y, lv_color_t color,
+                        lv_opa_t opa) {
+    lv_draw_image_dsc_t dsc;
+    lv_draw_image_dsc_init(&dsc);
+    dsc.src = image;
+    dsc.recolor = color;
+    dsc.recolor_opa = LV_OPA_COVER;
+    dsc.opa = opa;
+    lv_area_t a = {origin_x_ + x, origin_y_ + y, origin_x_ + x + image->header.w - 1,
+                   origin_y_ + y + image->header.h - 1};
+    lv_draw_image(layer_, &dsc, &a);
+}
+
+// Scanline fill (even-odd): exact horizontal coverage, 4 sub-scanlines per row.
+void FaceRenderer::Fill(const Points& poly, lv_color_t color, lv_opa_t opa) {
+    if (poly.size() < 3) {
+        return;
+    }
+    float minx = poly[0].x, maxx = minx, miny = poly[0].y, maxy = miny;
+    for (const auto& p : poly) {
+        minx = std::min(minx, p.x);
+        maxx = std::max(maxx, p.x);
+        miny = std::min(miny, p.y);
+        maxy = std::max(maxy, p.y);
+    }
+    const int32_t x0 = static_cast<int32_t>(std::floor(minx));
+    const int32_t y0 = static_cast<int32_t>(std::floor(miny));
+    const int32_t w = static_cast<int32_t>(std::ceil(maxx)) - x0;
+    const int32_t h = static_cast<int32_t>(std::ceil(maxy)) - y0;
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    lv_image_dsc_t* image;
+    uint8_t* mask = NewMask(w, h, &image);
+    constexpr int kSub = 4;
+    coverage_.resize(w);
+    for (int32_t row = 0; row < h; row++) {
+        std::fill(coverage_.begin(), coverage_.end(), 0.0f);
+        for (int s = 0; s < kSub; s++) {
+            const float sy = y0 + row + (s + 0.5f) / kSub;
+            crossings_.clear();
+            for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+                const Point& a = poly[j];
+                const Point& b = poly[i];
+                if ((a.y <= sy) != (b.y <= sy)) {
+                    crossings_.push_back(a.x + (sy - a.y) * (b.x - a.x) / (b.y - a.y) - x0);
+                }
+            }
+            std::sort(crossings_.begin(), crossings_.end());
+            for (size_t i = 0; i + 1 < crossings_.size(); i += 2) {
+                float l = std::clamp(crossings_[i], 0.0f, static_cast<float>(w));
+                float r = std::clamp(crossings_[i + 1], 0.0f, static_cast<float>(w));
+                if (r <= l) {
+                    continue;
+                }
+                int32_t il = static_cast<int32_t>(l), ir = static_cast<int32_t>(r);
+                if (il == ir) {
+                    coverage_[il] += r - l;
+                    continue;
+                }
+                coverage_[il] += il + 1 - l;
+                for (int32_t k = il + 1; k < ir; k++) {
+                    coverage_[k] += 1;
+                }
+                if (ir < w) {
+                    coverage_[ir] += r - ir;
+                }
+            }
+        }
+        for (int32_t c = 0; c < w; c++) {
+            mask[row * w + c] =
+                static_cast<uint8_t>(std::lround(std::min(1.0f, coverage_[c] / kSub) * 255));
+        }
+    }
+    Blit(image, x0, y0, color, opa);
+}
+
+// Round-capped, round-joined stroke from the distance to the polyline.
+void FaceRenderer::Stroke(const Points& pts, float width, lv_color_t color, bool closed) {
+    if (pts.size() < 2) {
+        return;
+    }
+    const float hw = width / 2;
+    float minx = pts[0].x, maxx = minx, miny = pts[0].y, maxy = miny;
+    for (const auto& p : pts) {
+        minx = std::min(minx, p.x);
+        maxx = std::max(maxx, p.x);
+        miny = std::min(miny, p.y);
+        maxy = std::max(maxy, p.y);
+    }
+    const int32_t x0 = static_cast<int32_t>(std::floor(minx - hw - 1));
+    const int32_t y0 = static_cast<int32_t>(std::floor(miny - hw - 1));
+    const int32_t w = static_cast<int32_t>(std::ceil(maxx + hw + 1)) - x0;
+    const int32_t h = static_cast<int32_t>(std::ceil(maxy + hw + 1)) - y0;
+    lv_image_dsc_t* image;
+    uint8_t* mask = NewMask(w, h, &image);
+    const size_t segments = closed ? pts.size() : pts.size() - 1;
+    for (int32_t row = 0; row < h; row++) {
+        for (int32_t c = 0; c < w; c++) {
+            const Point p = {x0 + c + 0.5f, y0 + row + 0.5f};
+            float d2 = 1e18f;
+            for (size_t i = 0; i < segments; i++) {
+                d2 = std::min(d2, SegmentDistance2(p, pts[i], pts[(i + 1) % pts.size()]));
+            }
+            const float cov = std::clamp(hw + 0.5f - std::sqrt(d2), 0.0f, 1.0f);
+            mask[row * w + c] = static_cast<uint8_t>(std::lround(cov * 255));
+        }
+    }
+    Blit(image, x0, y0, color, LV_OPA_COVER);
+}
+
+void FaceRenderer::DrawEye(float cx, float cy, const Eye& e, int side) {
+    const lv_color_t ink = Hex(kInkColor);
+    switch (e.shape) {
+        case EyeShape::kHappy: {  // upturned arc
+            const float r = e.w * 0.62f;
+            Points pts;
+            AddQuad(pts, {cx - r, cy + r * 0.35f}, {cx, cy - r * 1.05f}, {cx + r, cy + r * 0.35f});
+            Stroke(pts, 9, ink);
+            return;
+        }
+        case EyeShape::kLine: {
+            const float r = e.w * 0.6f;
+            Stroke({{cx - r, cy}, {cx + r, cy}}, 9, ink);
+            return;
+        }
+        case EyeShape::kX: {
+            const float r = e.w * 0.55f;
+            Stroke({{cx - r, cy - r}, {cx + r, cy + r}}, 10, ink);
+            Stroke({{cx - r, cy + r}, {cx + r, cy - r}}, 10, ink);
+            return;
+        }
+        case EyeShape::kOval:
+        case EyeShape::kWide:
+            break;
+    }
+    const float w = e.w, h = e.h;
+    Fill(Ellipse(cx, cy, w / 2, h / 2), ink);
+    if (e.shape == EyeShape::kWide) {  // catch-light
+        const float r = w * 0.13f;
+        Fill(Ellipse(cx + w * 0.18f, cy - h * 0.2f, r, r), Hex(kScreenColor));
+    }
+    if (e.lid > 0 || e.tilt != 0) {
+        // A screen-coloured block lowered over the top of the eye, rotated by tilt around the
+        // middle of its bottom edge.
+        const float top = cy - h / 2 - 2 + e.lid * h;
+        const float a = e.tilt * side * kPi / 180;
+        const float ca = std::cos(a), sa = std::sin(a);
+        Points lid;
+        for (Point p : {Point{cx - w, top - h * 1.5f}, Point{cx + w, top - h * 1.5f},
+                        Point{cx + w, top}, Point{cx - w, top}}) {
+            const float dx = p.x - cx, dy = p.y - top;
+            lid.push_back({cx + dx * ca - dy * sa, top + dx * sa + dy * ca});
+        }
+        Fill(lid, Hex(kScreenColor));
+    }
+}
+
+void FaceRenderer::DrawBrow(float cx, float cy, const Brow& b, int side) {
+    const float y = cy + b.dy;
+    const float a = b.angle * kPi / 180 * side;
+    const float dx = std::cos(a) * b.w / 2, dy = std::sin(a) * b.w / 2;
+    Stroke({{cx - dx, y + dy}, {cx + dx, y - dy}}, 8, Hex(kInkColor));
+}
+
+void FaceRenderer::DrawMouth(const Face& f, float ox, float oy) {
+    const lv_color_t ink = Hex(kInkColor);
+    const float cx = kCenterX + f.mouth_dx + ox, cy = kMouthY + oy, w = f.mouth_w;
+    switch (f.mouth) {
+        case MouthShape::kSmile:
+        case MouthShape::kFrown: {
+            const float sag = f.curve * 26;  // + dips down (smile), - bows up (frown)
+            Points pts;
+            AddQuad(pts, {cx - w / 2, cy}, {cx, cy + 2 * sag}, {cx + w / 2, cy});
+            Stroke(pts, 9, ink);
+            return;
+        }
+        case MouthShape::kWavy: {  // two periods, amplitude 5
+            const float q = w / 4;
+            Points pts;
+            for (int i = 0; i < 4; i++) {
+                const float x = cx - 2 * q + i * q;
+                AddQuad(pts, {x, cy}, {x + q / 2, cy + (i % 2 ? 10.0f : -10.0f)}, {x + q, cy}, 8);
+            }
+            Stroke(pts, 8, ink);
+            return;
+        }
+        case MouthShape::kO: {
+            const float r = 10 + 14 * f.open;
+            const Points o = Ellipse(cx, cy + 4, r * 0.85f, r);
+            Fill(o, Hex(kMouthColor));
+            Stroke(o, 6, ink, true);
+            return;
+        }
+        case MouthShape::kOpen: {  // speaking: a pill whose height follows the playback level
+            const float h = 10 + 52 * f.open;
+            const float mw = w * (0.86f + 0.14f * f.open);
+            const float y = cy - h / 2 + 6;
+            const Points pill = RoundRect(cx - mw / 2, y, mw, h, std::min(h, mw) / 2);
+            Fill(pill, Hex(kMouthColor));
+            if (f.open > 0.35f) {
+                const float th = h * 0.38f;
+                Fill(Ellipse(cx, y + h - th / 2 - 3, mw * 0.27f, th / 2), Hex(kTongueColor));
+            }
+            Stroke(pill, 6, ink, true);
+            return;
+        }
+        case MouthShape::kGrin:
+        case MouthShape::kTongue: {  // the lower half of an ellipse
+            const float d = 18 + 40 * f.open;
+            Points grin;
+            AddArc(grin, cx, cy, w / 2, d, kPi, 0);
+            Fill(grin, Hex(kMouthColor));
+            Stroke(grin, 6, ink, true);
+            if (f.mouth == MouthShape::kTongue) {
+                Points t = {{cx + 4, cy}};
+                AddArc(t, cx + 18, cy + d * 0.9f, 14, 14, kPi, 0);
+                t.push_back({cx + 32, cy});
+                Fill(t, Hex(kTongueColor));
+                Stroke(t, 5, ink, true);
+            } else {
+                Fill(Ellipse(cx, cy + d * 0.62f, w * 0.22f, d * 0.3f), Hex(kTongueColor));
+            }
+            return;
+        }
+    }
+}
+
+void FaceRenderer::DrawOverlay(const Face& f, float ox, float oy) {
+    const lv_color_t ink = Hex(kInkColor);
+    switch (f.overlay) {
+        case Overlay::kNone:
+            return;
+        case Overlay::kDots:  // one frame of the cycle: the middle dot is up
+            for (int i = 0; i < 3; i++) {
+                Fill(Ellipse(kCenterX + (i - 1) * 26 + ox, 332 - (i == 1 ? 6 : 0) + oy, 7, 7), ink,
+                     static_cast<lv_opa_t>(i == 1 ? 255 : 115));
+            }
+            return;
+        case Overlay::kLevel: {  // mic level bars, one frame
+            const float heights[] = {10, 22, 34, 22, 10};
+            for (int i = 0; i < 5; i++) {
+                const float h = heights[i];
+                Fill(RoundRect(kCenterX + (i - 2) * 18 - 5 + ox, 336 - h / 2 + oy, 10, h, 5), ink,
+                     static_cast<lv_opa_t>(204));
+            }
+            return;
+        }
+        case Overlay::kQuestion: {  // a stroked "?", so no 72 px font is needed
+            const float x = 387 + ox, y = 103 + oy, r = 14;
+            Points hook;
+            AddArc(hook, x, y, r, r, kPi * 200 / 180, kPi * 450 / 180);
+            hook.push_back({x, y + r + 5});
+            Stroke(hook, 11, ink);
+            Fill(Ellipse(x, y + r + 17, 6.5f, 6.5f), ink);
+            return;
+        }
+        case Overlay::kZzz:
+            for (int i = 0; i < 3; i++) {
+                const float s = 26 + i * 8, x = 340 + i * 26 + ox, base = 140 - i * 30 + oy;
+                const float sw = s * 0.15f, top = base - s * 0.52f + sw / 2, bottom = base - sw / 2;
+                const float left = x + sw / 2, right = x + s * 0.55f - sw / 2;
+                Stroke({{left, top}, {right, top}, {left, bottom}, {right, bottom}}, sw,
+                       Faded(0.5f + i * 0.25f));
+            }
+            return;
+        case Overlay::kTear: {
+            const float x = kCenterX - kEyeDx + 10 + ox, y = kEyeY + 40 + oy;
+            Points t;
+            AddQuad(t, {x, y}, {x - 11, y + 18}, {x, y + 26});
+            AddQuad(t, {x, y + 26}, {x + 11, y + 18}, {x, y});
+            t.pop_back();
+            Fill(t, Hex(kTearColor));
+            Stroke(t, 3, ink, true);
+            return;
+        }
+        case Overlay::kSparkle: {
+            const float x = kCenterX + kEyeDx + 54 + ox, y = kEyeY - 52 + oy;
+            Fill({{x, y - 16}, {x + 4, y - 4}, {x + 16, y}, {x + 4, y + 4}, {x, y + 16},
+                  {x - 4, y + 4}, {x - 16, y}, {x - 4, y - 4}},
+                 ink);
+            return;
+        }
+    }
+}
+
+void FaceRenderer::Draw(lv_layer_t* layer, const lv_area_t& area, const Face& f) {
+    layer_ = layer;
+    origin_x_ = area.x1;
+    origin_y_ = area.y1;
+    used_ = 0;  // LVGL has finished with the previous frame's masks
+
+    const float ox = f.offset_x, oy = f.offset_y;
+    for (int side : {-1, 1}) {
+        const Eye& eye = side < 0 ? f.left : f.right;
+        const Brow& brow = side < 0 ? f.left_brow : f.right_brow;
+        const float cx = kCenterX + side * kEyeDx + f.look_x + ox, cy = kEyeY + f.look_y + oy;
+        DrawEye(cx, cy, eye, side);
+        if (brow.shown) {
+            DrawBrow(cx, cy, brow, side);
+        }
+    }
+    if (f.cheeks) {
+        for (int s : {-1, 1}) {
+            Fill(Ellipse(kCenterX + s * (kEyeDx + 22) + ox, kEyeY + 52 + oy, 22, 12),
+                 Hex(kCheekColor), static_cast<lv_opa_t>(153));
+        }
+    }
+    DrawMouth(f, ox, oy);
+    DrawOverlay(f, ox, oy);
 }
 
 }  // namespace bmo
