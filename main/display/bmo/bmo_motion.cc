@@ -144,6 +144,47 @@ MotionOptions MotionFor(const char* state) {
     return {.blink = true};
 }
 
+bool TalkingFace(const char* state, Face* face, MotionOptions* options) {
+    if (std::strcmp(state, "error") == 0) {
+        return false;
+    }
+    Face talking;
+    FindPreset("speaking", &talking);
+    talking.open = 0;
+    const bool idle_eyes = std::strcmp(state, "neutral") == 0 || std::strcmp(state, "happy") == 0 ||
+                           std::strcmp(state, "speaking") == 0;
+    Face f;
+    if (idle_eyes || !FindPreset(state, &f)) {
+        f = talking;
+        *options = MotionFor("speaking");
+    } else {
+        f.mouth = talking.mouth;
+        f.mouth_w = talking.mouth_w;
+        f.curve = talking.curve;
+        f.open = talking.open;
+        f.mouth_dx = talking.mouth_dx;
+        f.mouth_squash = talking.mouth_squash;
+        if (f.overlay == Overlay::kDots) {
+            f.overlay = Overlay::kNone;
+        }
+        *options = MotionFor(state);
+        options->dots = false;
+    }
+    options->lipsync = true;
+    *face = f;
+    return true;
+}
+
+uint32_t TransitionLength(const char* from, bool from_talking, const char* to, bool to_talking) {
+    if (std::strcmp(from, "sad") == 0 || std::strcmp(to, "sad") == 0) {
+        return FaceMotion::kSlowTransitionLength;
+    }
+    if (from_talking && !to_talking) {
+        return FaceMotion::kTalkEndLength;
+    }
+    return FaceMotion::kTransitionLength;
+}
+
 void FaceMotion::SetOptions(const MotionOptions& options, uint32_t now) {
     if (options.blink && !options_.blink) ScheduleBlink(now);
     if (options.glance && !options_.glance) ScheduleGlance(now);
@@ -158,6 +199,10 @@ void FaceMotion::SetOptions(const MotionOptions& options, uint32_t now) {
         shaking_ = true;
     }
     if (options.sweep && !options_.sweep) sweep_since_ = now;
+    if (options.lipsync && !options_.lipsync) {
+        lip_ = 0;
+        lip_at_ = now;
+    }
     options_ = options;
 }
 
@@ -234,6 +279,16 @@ void FaceMotion::Apply(uint32_t now, Face* face) {
         // Whole steps, so a steady level doesn't redraw.
         face->level = std::round(std::clamp(std::max(level_, pulse), 0.0f, 1.0f) * kLevelSteps) /
                       kLevelSteps;
+    }
+    if (options_.lipsync) {
+        const float dt = static_cast<float>(now - lip_at_);
+        lip_at_ = now;
+        const float target =
+            std::clamp((lip_db_ - kLipFloorDb) / (kLipCeilDb - kLipFloorDb), 0.0f, 1.0f);
+        const float tau = target > lip_ ? kLipAttack : kLipRelease;
+        lip_ += (target - lip_) * (1 - std::exp(-dt / tau));
+        // Whole steps, so a steady level doesn't redraw.
+        face->open = std::round(lip_ * kLipSteps) / kLipSteps;
     }
     if (options_.question) {
         // Bobs down and up while it rocks, a quarter of a cycle apart, in whole pixels and degrees.

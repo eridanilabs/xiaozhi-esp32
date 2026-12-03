@@ -33,6 +33,7 @@ struct MotionOptions {
     bool question = false;  // the "?" bobs and rocks (questioning)
     bool shake = false;  // the face shakes once when the state starts (error)
     bool sweep = false;  // eyes sweep from side to side (connecting)
+    bool lipsync = false;  // the mouth opens with the playback level (talking)
 };
 
 // The face `p` (0..1) of the way from `from` to `to`: numbers ease across; a different eye or mouth
@@ -41,6 +42,16 @@ Face Blend(const Face& from, const Face& to, float p);
 
 // The motion for a preset name (unknown names get the idle face, so they move like it).
 MotionOptions MotionFor(const char* state);
+
+// The face and motion for `state` (a preset name) while BMO talks: the mouth becomes the speaking
+// pill, opened by the playback level; neutral and happy talk with the idle eyes; thinking keeps its
+// eyes without the dots; other states keep their eyes and overlay. False for error, which doesn't
+// talk.
+bool TalkingFace(const char* state, Face* face, MotionOptions* options);
+
+// How long the change from one face to the next takes: slower into or out of sad, quicker when
+// talking stops.
+uint32_t TransitionLength(const char* from, bool from_talking, const char* to, bool to_talking);
 
 // The motion for a state, layered over its preset face. Times are milliseconds from any fixed origin
 // and must not go backwards.
@@ -91,6 +102,12 @@ public:
     static constexpr uint32_t kWakeDelay = 300;
     static constexpr uint32_t kWakeOpen = 400;
     static constexpr uint32_t kWakeBlink = 250;  // after the eyes are open
+    static constexpr uint32_t kTalkEndLength = 150;  // back to the closed mouth when talking stops
+    static constexpr float kLipFloorDb = -50;  // playback dBFS for a closed mouth
+    static constexpr float kLipCeilDb = -15;   // and for a fully open one
+    static constexpr float kLipAttack = 40;    // ms time constants
+    static constexpr float kLipRelease = 120;
+    static constexpr float kLipSteps = 26;  // 2 px of mouth height per step
 
     explicit FaceMotion(uint32_t seed = 1) : random_(seed) {}
 
@@ -100,6 +117,9 @@ public:
 
     // The mic level, 0..1, as often as it's known; the bars follow it smoothed.
     void SetInputLevel(float level) { level_target_ = level; }
+
+    // What the speaker is playing, in dBFS, as often as it's known; the mouth follows it smoothed.
+    void SetOutputLevel(float dbfs) { lip_db_ = dbfs; }
 
     // Plays the heard nod from `now`: happy eyes and a big smile over the face for kHeardLength.
     void StartHeard(uint32_t now);
@@ -112,7 +132,7 @@ public:
 
     // Writes the motion at `now` over `face`: lowers both lids for a blink, adds the glance to
     // `look_x`/`look_y` and the bob (whole pixels, so a still face isn't redrawn) to `offset_y`,
-    // moves `look_x` for the dart and sweep, sets `dots`, `level` and the "?"'s
+    // moves `look_x` for the dart and sweep, sets `dots`, `level`, the talking mouth's `open` and the "?"'s
     // `mark_dy`/`mark_angle`, adds the shake to `offset_x`, closes the lids while waking, blends in
     // from the previous state during a transition, and plays the heard nod.
     void Apply(uint32_t now, Face* face);
@@ -131,6 +151,9 @@ private:
     float level_target_ = 0;
     float level_ = 0;
     uint32_t level_at_ = 0;  // when level_ was last brought up to date
+    float lip_db_ = -100;
+    float lip_ = 0;
+    uint32_t lip_at_ = 0;
     uint32_t heard_at_ = 0;
     bool heard_ = false;
     uint32_t shake_at_ = 0;

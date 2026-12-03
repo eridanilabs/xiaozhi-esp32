@@ -28,6 +28,7 @@ private:
     std::string emotion_ = "neutral";  // the last SetEmotion
     DeviceState device_state_ = kDeviceStateUnknown;
     std::string state_;  // the preset showing, from the emotion and the device state
+    bool talking_ = false;  // with the lip-sync mouth (device speaking)
     bmo::Face base_;  // the state's face
     bmo::Face face_;  // what's on screen: base_ plus motion
     bmo::FaceMotion motion_;

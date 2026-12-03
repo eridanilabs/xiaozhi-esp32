@@ -157,7 +157,8 @@ void BmoDisplay::ApplyColors() {
 }
 
 // Call with the display lock held. A fatal error wins; then the emotion's face, except that the idle
-// face gives way to the device state's (the firmware sets `neutral` on most state changes).
+// face gives way to the device state's (the firmware sets `neutral` on most state changes). While
+// the device speaks, the face talks: the mouth follows the playback level.
 void BmoDisplay::ApplyState(uint32_t now) {
     const char* state = bmo::PresetFor(emotion_.c_str());
     if (device_state_ == kDeviceStateFatalError) {
@@ -178,18 +179,25 @@ void BmoDisplay::ApplyState(uint32_t now) {
                 break;
         }
     }
-    if (state_ == state) {
+    bmo::Face face;
+    bmo::MotionOptions options;
+    const bool talking = device_state_ == kDeviceStateSpeaking &&
+                         bmo::TalkingFace(state, &face, &options);
+    if (state_ == state && talking_ == talking) {
         return;
     }
     if (!state_.empty()) {  // not the first face
-        const bool slow = state_ == "sad" || std::strcmp(state, "sad") == 0;
         motion_.StartTransition(face_, now,
-                                slow ? bmo::FaceMotion::kSlowTransitionLength
-                                     : bmo::FaceMotion::kTransitionLength);
+                                bmo::TransitionLength(state_.c_str(), talking_, state, talking));
     }
     state_ = state;
-    bmo::FindPreset(state, &base_);
-    motion_.SetOptions(bmo::MotionFor(state), now);
+    talking_ = talking;
+    if (!talking) {
+        bmo::FindPreset(state, &face);
+        options = bmo::MotionFor(state);
+    }
+    base_ = face;
+    motion_.SetOptions(options, now);
 }
 
 // Call with the display lock held. Redraws only when the face changed: every redraw is a full
@@ -242,6 +250,7 @@ void BmoDisplay::Animate(lv_timer_t* timer) {
     self->device_state_ = app.GetDeviceState();
     self->ApplyState(now);
     self->motion_.SetInputLevel(app.GetAudioService().GetInputLevel());
+    self->motion_.SetOutputLevel(app.GetAudioService().GetOutputLevel());
     self->UpdateFace(now);
     self->SyncStatusLabel();
     self->LogStats(now);
