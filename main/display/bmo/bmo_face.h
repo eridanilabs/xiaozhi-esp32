@@ -30,6 +30,8 @@ struct Eye {
     EyeShape shape = EyeShape::kOval;
     float lid = 0;   // 0 open .. 1 closed
     float tilt = 0;  // degrees; + droops the outer corner (sad), - the inner (angry)
+
+    bool operator==(const Eye&) const = default;
 };
 
 struct Brow {
@@ -37,6 +39,8 @@ struct Brow {
     float dy = -48;    // from the eye centre
     float angle = 0;   // degrees; + raises the outer end
     float w = 40;
+
+    bool operator==(const Brow&) const = default;
 };
 
 enum class MouthShape : uint8_t { kSmile, kFrown, kOpen, kGrin, kO, kWavy, kTongue };
@@ -60,6 +64,8 @@ struct Face {
     float offset_y = 0;
     bool cheeks = false;
     Overlay overlay = Overlay::kNone;
+
+    bool operator==(const Face&) const = default;
 };
 
 // The spec's states (docs/face/<name>.svg), face part only. Returns false for an unknown name.

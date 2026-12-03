@@ -1,10 +1,25 @@
 #include "bmo_display.h"
 
+#include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_random.h>
+#include <esp_timer.h>
 
+#include <algorithm>
 #include <initializer_list>
 
 #define TAG "BmoDisplay"
+
+namespace {
+
+constexpr uint32_t kAnimatePeriodMs = 33;
+constexpr uint32_t kStatsPeriodMs = 60 * 1000;
+
+// The port advances LVGL's clock in 50 ms steps, too coarse for a 110 ms blink; read the
+// microsecond timer instead.
+uint32_t TickMs() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
+
+}  // namespace
 
 // The LVGL lock is recursive. Each override holds it across the base call and the BMO fix-up, so
 // the LVGL task never renders a frame of the stock UI in between.
@@ -31,6 +46,16 @@ void BmoDisplay::SetupUI() {
     // Just above the background container, below the status bar and subtitles.
     lv_obj_move_to_index(face_obj_, lv_obj_get_index(container_) + 1);
 
+    lv_tick_set_cb(TickMs);
+    motion_ = bmo::IdleMotion(esp_random());
+    bmo::FindPreset("neutral", &base_);
+    const uint32_t now = lv_tick_get();
+    motion_.SetOptions(bmo::MotionFor("neutral"), now);
+    stats_since_ = now;
+    animate_timer_ = lv_timer_create(Animate, kAnimatePeriodMs, this);
+    lv_display_add_event_cb(display_, OnRender, LV_EVENT_RENDER_START, this);
+    lv_display_add_event_cb(display_, OnRender, LV_EVENT_RENDER_READY, this);
+
     ApplyColors();
     ESP_LOGI(TAG, "BMO face ready");
 }
@@ -41,12 +66,12 @@ bool BmoDisplay::SetEmotion(const char* emotion) {
     }
     ESP_LOGI(TAG, "emotion: %s", emotion);
     DisplayLockGuard lock(this);
-    if (!bmo::FindPreset(emotion, &face_)) {
-        bmo::FindPreset("neutral", &face_);
+    if (!bmo::FindPreset(emotion, &base_)) {
+        bmo::FindPreset("neutral", &base_);
     }
-    if (face_obj_ != nullptr) {
-        lv_obj_invalidate(face_obj_);
-    }
+    const uint32_t now = lv_tick_get();
+    motion_.SetOptions(bmo::MotionFor(emotion), now);
+    UpdateFace(now);
     // Every name gets a face (unknown ones show the idle face), so the request is always honoured.
     return true;
 }
@@ -95,7 +120,60 @@ void BmoDisplay::ApplyColors() {
     lv_obj_invalidate(face_obj_);
 }
 
-// Runs in the LVGL task with the display lock held.
+// Call with the display lock held. Redraws only when the face changed: every redraw is a full
+// 480x480 frame.
+void BmoDisplay::UpdateFace(uint32_t now) {
+    bmo::Face next = base_;
+    motion_.Apply(now, &next);
+    if (next == face_) {
+        return;
+    }
+    face_ = next;
+    if (face_obj_ != nullptr) {
+        lv_obj_invalidate(face_obj_);
+    }
+}
+
+// Call with the display lock held.
+void BmoDisplay::LogStats(uint32_t now) {
+    const uint32_t elapsed = now - stats_since_;
+    if (elapsed < kStatsPeriodMs) {
+        return;
+    }
+    ESP_LOGI(TAG, "render: %.1f fps, avg %lu ms, max %lu ms; free internal %u, PSRAM %u",
+             renders_ * 1000.0f / elapsed,
+             static_cast<unsigned long>(renders_ ? render_total_us_ / renders_ / 1000 : 0),
+             static_cast<unsigned long>(render_max_us_ / 1000),
+             heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    renders_ = 0;
+    render_total_us_ = 0;
+    render_max_us_ = 0;
+    stats_since_ = now;
+}
+
+// The timers and events below run in the LVGL task with the display lock held.
+
+void BmoDisplay::Animate(lv_timer_t* timer) {
+    auto* self = static_cast<BmoDisplay*>(lv_timer_get_user_data(timer));
+    const uint32_t now = lv_tick_get();
+    self->UpdateFace(now);
+    self->LogStats(now);
+}
+
+void BmoDisplay::OnRender(lv_event_t* e) {
+    auto* self = static_cast<BmoDisplay*>(lv_event_get_user_data(e));
+    const uint32_t now_us = static_cast<uint32_t>(esp_timer_get_time());
+    if (lv_event_get_code(e) == LV_EVENT_RENDER_START) {
+        self->render_start_us_ = now_us;
+        return;
+    }
+    const uint32_t took = now_us - self->render_start_us_;
+    self->renders_++;
+    self->render_total_us_ += took;
+    self->render_max_us_ = std::max(self->render_max_us_, took);
+}
+
 void BmoDisplay::DrawFace(lv_event_t* e) {
     auto* self = static_cast<BmoDisplay*>(lv_event_get_user_data(e));
     lv_area_t area;
