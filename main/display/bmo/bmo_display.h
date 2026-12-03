@@ -10,7 +10,7 @@
 #include "bmo_motion.h"
 
 // Draws an original, BMO-inspired face instead of the stock emoji, on top of the stock layout so
-// the status line and subtitles keep working. Design: docs/face-design.md in eridanilabs/bmo.
+// the status line keeps working; the subtitle band replaces the stock chat text. Design: docs/face-design.md in eridanilabs/bmo.
 class BmoDisplay : public RgbLcdDisplay {
 public:
     using RgbLcdDisplay::RgbLcdDisplay;
@@ -20,6 +20,9 @@ public:
     void SetStatusChip(const char* status, bool alert = false) override;
     void SetStatus(const char* status) override;
     void SetChatMessage(const char* role, const char* content) override;
+    void RemoveChatMessage(const char* role, const char* content) override;
+    void ClearChatMessages() override;
+    void SetHideSubtitle(bool hide) override;
     void SetTheme(Theme* theme) override;
     void SetPreviewImage(std::unique_ptr<LvglImage> image) override;
 
@@ -29,11 +32,13 @@ private:
     DeviceState device_state_ = kDeviceStateUnknown;
     std::string state_;  // the preset showing, from the emotion and the device state
     bool talking_ = false;  // with the lip-sync mouth (device speaking)
+    bool setup_ = false;  // the Wi-Fi setup / activation layout
     bmo::Face base_;  // the state's face
     bmo::Face face_;  // what's on screen: base_ plus motion
     bmo::FaceMotion motion_;
     bmo::FaceRenderer renderer_;
     bmo::StatusChip chip_;
+    bmo::SubtitleBand band_;
     lv_timer_t* animate_timer_ = nullptr;
     lv_indev_t* touch_ = nullptr;  // the touch panel, once the board has added it
 

@@ -50,6 +50,10 @@ void BmoDisplay::SetupUI() {
     lv_obj_move_to_index(face_obj_, lv_obj_get_index(container_) + 1);
 
     chip_.Create(lv_screen_active());
+    band_.Create(lv_screen_active());
+    if (bottom_bar_ != nullptr) {
+        lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);  // the band's place; nothing writes it now
+    }
 
     lv_tick_set_cb(TickMs);
     motion_ = bmo::FaceMotion(esp_random());
@@ -101,15 +105,42 @@ void BmoDisplay::SetStatus(const char* status) {
     SyncStatusLabel();
 }
 
+// Every role goes to the subtitle band: "user" is the transcript, "assistant" the sentence being
+// spoken (or the start-up wake word hint), "system" a message (alerts, setup, upgrade progress).
+// Idle clears it (ClearChatMessages), except while an alert shows.
 void BmoDisplay::SetChatMessage(const char* role, const char* content) {
     DisplayLockGuard lock(this);
-    RgbLcdDisplay::SetChatMessage(role, content);
+    const bool user = role != nullptr && std::strcmp(role, "user") == 0;
+    // The firmware's version line at start-up: the wake-up face has the screen to itself. An
+    // alert's message (its chip is already up) still shows.
+    const DeviceState state = Application::GetInstance().GetDeviceState();
+    if (role != nullptr && std::strcmp(role, "system") == 0 && !chip_.shown() &&
+        (state == kDeviceStateUnknown || state == kDeviceStateStarting)) {
+        content = nullptr;
+    }
+    band_.Show(content, user);
     // The user's transcript: BMO heard it.
-    if (role != nullptr && std::strcmp(role, "user") == 0 && content != nullptr && content[0]) {
+    if (user && content != nullptr && content[0]) {
         const uint32_t now = lv_tick_get();
         motion_.StartHeard(now);
         UpdateFace(now);
     }
+}
+
+void BmoDisplay::RemoveChatMessage(const char*, const char* content) {
+    DisplayLockGuard lock(this);
+    band_.Remove(content);
+}
+
+void BmoDisplay::ClearChatMessages() {
+    DisplayLockGuard lock(this);
+    band_.Show(nullptr);
+}
+
+void BmoDisplay::SetHideSubtitle(bool hide) {
+    DisplayLockGuard lock(this);
+    hide_subtitle_ = hide;
+    band_.SetVisible(!hide);
 }
 
 void BmoDisplay::SetTheme(Theme* theme) {
@@ -142,13 +173,8 @@ void BmoDisplay::ApplyColors() {
     if (top_bar_ != nullptr) {
         lv_obj_set_style_bg_opa(top_bar_, LV_OPA_TRANSP, 0);
     }
-    if (bottom_bar_ != nullptr) {
-        lv_obj_set_style_bg_color(bottom_bar_, lv_color_hex(bmo::kBandColor), 0);
-        lv_obj_set_style_bg_opa(bottom_bar_, LV_OPA_COVER, 0);
-        lv_obj_set_style_text_color(bottom_bar_, ink, 0);
-    }
     for (lv_obj_t* label : {network_label_, status_label_, notification_label_, mute_label_,
-                            battery_label_, chat_message_label_}) {
+                            battery_label_}) {
         if (label != nullptr) {
             lv_obj_set_style_text_color(label, ink, 0);
         }
@@ -157,13 +183,24 @@ void BmoDisplay::ApplyColors() {
 }
 
 // Call with the display lock held. A fatal error wins; then the emotion's face, except that the idle
-// face gives way to the device state's (the firmware sets `neutral` on most state changes). While
-// the device speaks, the face talks: the mouth follows the playback level.
+// face gives way to the device state's (the firmware sets `neutral` on most state changes). The
+// Wi-Fi setup and activation alerts (`gear`, `link`) show a small idle face over the tall band.
+// While the device speaks, the face talks: the mouth follows the playback level.
 void BmoDisplay::ApplyState(uint32_t now) {
-    const char* state = bmo::PresetFor(emotion_.c_str());
+    const bool setup = device_state_ != kDeviceStateFatalError &&
+                       (emotion_ == "gear" || emotion_ == "link");
+    if (setup != setup_) {
+        setup_ = setup;
+        renderer_.SetSetupLayout(setup);
+        band_.SetTall(setup);
+        if (face_obj_ != nullptr) {
+            lv_obj_invalidate(face_obj_);
+        }
+    }
+    const char* state = setup ? "neutral" : bmo::PresetFor(emotion_.c_str());
     if (device_state_ == kDeviceStateFatalError) {
         state = "error";
-    } else if (std::strcmp(state, "neutral") == 0) {
+    } else if (!setup && std::strcmp(state, "neutral") == 0) {
         switch (device_state_) {
             case kDeviceStateListening:
                 state = "listening";
@@ -247,7 +284,11 @@ void BmoDisplay::Animate(lv_timer_t* timer) {
     auto* self = static_cast<BmoDisplay*>(lv_timer_get_user_data(timer));
     const uint32_t now = lv_tick_get();
     auto& app = Application::GetInstance();
-    self->device_state_ = app.GetDeviceState();
+    const DeviceState state = app.GetDeviceState();
+    if (state != self->device_state_ && state == kDeviceStateListening) {
+        self->band_.Show(nullptr);  // BMO's last sentence; the next transcript goes here
+    }
+    self->device_state_ = state;
     self->ApplyState(now);
     self->motion_.SetInputLevel(app.GetAudioService().GetInputLevel());
     self->motion_.SetOutputLevel(app.GetAudioService().GetOutputLevel());

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <string>
 #include <vector>
 
 // LVGL-only face model and renderer (no ESP-IDF), so the host preview tool renders the same code.
@@ -101,6 +102,34 @@ private:
     bool shown_ = false;
 };
 
+// The rounded band at the bottom with what's being said: the user's transcript (dimmed), the
+// sentence BMO is speaking, or a message (alerts, setup, upgrades). Up to two lines, ending in dots
+// if longer; tall, it fills y 250-456 for the Wi-Fi setup and activation text. Uses the parent's
+// text font. Call with the display lock held.
+class SubtitleBand {
+public:
+    static constexpr int32_t kWidth = 432;
+    static constexpr int32_t kBottom = 456;
+    static constexpr int32_t kTallTop = 250;
+
+    void Create(lv_obj_t* parent);
+    void Show(const char* text, bool transcript = false);  // empty text clears it
+    bool Remove(const char* text);  // clears it if it shows this text
+    void SetTall(bool tall);
+    void SetVisible(bool visible);  // hidden keeps the text for later
+    bool shown() const { return shown_; }
+
+private:
+    lv_obj_t* label_ = nullptr;
+    std::string text_;
+    bool tall_ = false;
+    bool visible_ = true;
+    bool shown_ = false;
+
+    void Layout();
+    void Sync();
+};
+
 // Draws a Face into an LVGL layer, laid out for a 480x480 area. Call from an LV_EVENT_DRAW_MAIN
 // handler. Filled shapes and strokes are rasterised here into anti-aliased A8 masks (LVGL has no
 // ellipses or paths without its vector backend); the masks live until the next Draw, which is after
@@ -109,6 +138,12 @@ private:
 class FaceRenderer {
 public:
     void Draw(lv_layer_t* layer, const lv_area_t& area, const Face& face);
+
+    // The Wi-Fi setup and activation layout: the face at 60 %, its middle (between the eyes and
+    // the mouth, y 230) moved up to y 120, over the tall subtitle band.
+    static constexpr float kSetupScale = 0.6f;
+    static constexpr float kSetupMiddleY = 120;
+    void SetSetupLayout(bool setup);
 
     struct Point {
         float x;
@@ -126,9 +161,11 @@ private:
     std::vector<float> crossings_;
     float squash_ = 1;  // Fill and Stroke scale heights by this around squash_y_
     float squash_y_ = 0;
-    std::vector<Point> squashed_;
+    bool setup_ = false;  // the setup layout
+    std::vector<Point> placed_;
 
-    const std::vector<Point>& Squashed(const std::vector<Point>& pts);
+    // The points squashed, then laid out (setup layout); the same points if neither applies.
+    const std::vector<Point>& Placed(const std::vector<Point>& pts);
 
     uint8_t* NewMask(int32_t w, int32_t h, lv_image_dsc_t** image);
     void Blit(lv_image_dsc_t* image, int32_t x, int32_t y, lv_color_t color, lv_opa_t opa);

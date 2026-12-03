@@ -16,6 +16,7 @@ constexpr float kCenterX = 240;
 constexpr float kEyeY = 190;
 constexpr float kEyeDx = 75;  // half the distance between eye centres
 constexpr float kMouthY = 270;
+constexpr float kMiddleY = (kEyeY + kMouthY) / 2;  // the setup layout scales around this
 constexpr float kPi = 3.14159265f;
 
 lv_color_t Hex(uint32_t c) { return lv_color_hex(c); }
@@ -307,20 +308,26 @@ void FaceRenderer::Blit(lv_image_dsc_t* image, int32_t x, int32_t y, lv_color_t 
     lv_draw_image(layer_, &dsc, &a);
 }
 
-// Scanline fill (even-odd): exact horizontal coverage, 4 sub-scanlines per row.
-const Points& FaceRenderer::Squashed(const Points& pts) {
-    if (squash_ == 1) {
+void FaceRenderer::SetSetupLayout(bool setup) { setup_ = setup; }
+
+const Points& FaceRenderer::Placed(const Points& pts) {
+    if (squash_ == 1 && !setup_) {
         return pts;
     }
-    squashed_ = pts;
-    for (Point& p : squashed_) {
+    placed_ = pts;
+    for (Point& p : placed_) {
         p.y = squash_y_ + (p.y - squash_y_) * squash_;
+        if (setup_) {
+            p.x = kCenterX + (p.x - kCenterX) * kSetupScale;
+            p.y = kSetupMiddleY + (p.y - kMiddleY) * kSetupScale;
+        }
     }
-    return squashed_;
+    return placed_;
 }
 
+// Scanline fill (even-odd): exact horizontal coverage, 4 sub-scanlines per row.
 void FaceRenderer::Fill(const Points& shape, lv_color_t color, lv_opa_t opa) {
-    const Points& poly = Squashed(shape);
+    const Points& poly = Placed(shape);
     if (poly.size() < 3) {
         return;
     }
@@ -385,11 +392,11 @@ void FaceRenderer::Fill(const Points& shape, lv_color_t color, lv_opa_t opa) {
 
 // Round-capped, round-joined stroke from the distance to the polyline.
 void FaceRenderer::Stroke(const Points& line, float width, lv_color_t color, bool closed) {
-    const Points& pts = Squashed(line);
+    const Points& pts = Placed(line);
     if (pts.size() < 2) {
         return;
     }
-    const float hw = width / 2;
+    const float hw = width * (setup_ ? kSetupScale : 1) / 2;
     float minx = pts[0].x, maxx = minx, miny = pts[0].y, maxy = miny;
     for (const auto& p : pts) {
         minx = std::min(minx, p.x);
@@ -640,6 +647,20 @@ void FaceRenderer::Draw(lv_layer_t* layer, const lv_area_t& area, const Face& f)
 namespace {
 constexpr int32_t kChipPadX = 16;
 constexpr int32_t kChipPadY = 4;
+constexpr int32_t kBandPadX = 18;
+constexpr int32_t kBandPadY = 6;
+constexpr int32_t kBandRadius = 18;
+constexpr lv_opa_t kTranscriptOpa = 179;  // 70 %
+
+// The board's font has no "…" (the bridge ends shortened captions with it).
+std::string PlainEllipsis(const char* text) {
+    std::string out = text != nullptr ? text : "";
+    constexpr const char* kEllipsis = "\xE2\x80\xA6";
+    for (size_t at; (at = out.find(kEllipsis)) != std::string::npos;) {
+        out.replace(at, std::strlen(kEllipsis), "...");
+    }
+    return out;
+}
 }  // namespace
 
 void StatusChip::Create(lv_obj_t* parent) {
@@ -662,12 +683,7 @@ void StatusChip::Show(const char* text, bool alert) {
         return;
     }
     if (label_ == nullptr) return;
-    // The board's font has no "…" (the bridge ends shortened captions with it).
-    std::string line = text;
-    constexpr const char* kEllipsis = "\xE2\x80\xA6";
-    for (size_t at; (at = line.find(kEllipsis)) != std::string::npos;) {
-        line.replace(at, std::strlen(kEllipsis), "...");
-    }
+    const std::string line = PlainEllipsis(text);
     lv_label_set_text(label_, line.c_str());
     lv_obj_set_style_bg_color(label_, Hex(alert ? kAlertColor : kInkColor), 0);
     lv_obj_set_style_text_color(label_, alert ? lv_color_white() : Hex(kScreenColor), 0);
@@ -689,6 +705,88 @@ void StatusChip::Hide() {
         lv_obj_add_flag(label_, LV_OBJ_FLAG_HIDDEN);
     }
     shown_ = false;
+}
+
+void SubtitleBand::Create(lv_obj_t* parent) {
+    label_ = lv_label_create(parent);
+    lv_obj_set_style_bg_color(label_, Hex(kBandColor), 0);
+    lv_obj_set_style_bg_opa(label_, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(label_, Hex(kInkColor), 0);
+    lv_obj_set_style_radius(label_, kBandRadius, 0);
+    lv_obj_set_style_pad_hor(label_, kBandPadX, 0);
+    lv_obj_set_style_text_align(label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(label_, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_add_flag(label_, LV_OBJ_FLAG_HIDDEN);
+}
+
+void SubtitleBand::Show(const char* text, bool transcript) {
+    text_ = PlainEllipsis(text);
+    if (label_ != nullptr && !text_.empty()) {
+        lv_label_set_text(label_, text_.c_str());
+        lv_obj_set_style_text_opa(label_, transcript ? kTranscriptOpa : lv_opa_t{LV_OPA_COVER}, 0);
+        Layout();
+    }
+    Sync();
+}
+
+bool SubtitleBand::Remove(const char* text) {
+    if (text_.empty() || text_ != PlainEllipsis(text)) {
+        return false;
+    }
+    Show(nullptr);
+    return true;
+}
+
+void SubtitleBand::SetTall(bool tall) {
+    if (tall_ == tall) return;
+    tall_ = tall;
+    if (label_ != nullptr && !text_.empty()) {
+        Layout();
+    }
+}
+
+void SubtitleBand::SetVisible(bool visible) {
+    visible_ = visible;
+    Sync();
+}
+
+// As tall as the wrapped text, up to two lines, with its bottom at y 456; tall, it fills
+// y 250-456 with the text in the middle. The label's dots mode ends text that doesn't fit.
+void SubtitleBand::Layout() {
+    const lv_font_t* font = lv_obj_get_style_text_font(label_, LV_PART_MAIN);
+    const int32_t line_h = lv_font_get_line_height(font);
+    const int32_t space = lv_obj_get_style_text_line_space(label_, LV_PART_MAIN);
+    lv_point_t size;
+    lv_text_get_size(&size, text_.c_str(), font,
+                     lv_obj_get_style_text_letter_space(label_, LV_PART_MAIN), space,
+                     kWidth - 2 * kBandPadX, LV_TEXT_FLAG_NONE);
+    const int32_t height = tall_ ? kBottom - kTallTop : 0;
+    const int32_t max_lines =
+        tall_ ? std::max<int32_t>(1, (height - 2 * kBandPadY + space) / (line_h + space)) : 2;
+    const int32_t lines =
+        std::clamp<int32_t>((size.y + space) / (line_h + space), 1, max_lines);
+    const int32_t text_h = lines * line_h + (lines - 1) * space;
+    const int32_t pad_top = tall_ ? (height - text_h) / 2 : kBandPadY;
+    lv_obj_set_style_pad_top(label_, pad_top, 0);
+    lv_obj_set_style_pad_bottom(label_, tall_ ? height - text_h - pad_top : kBandPadY, 0);
+    const int32_t band_h = tall_ ? height : text_h + 2 * kBandPadY;
+    lv_obj_set_size(label_, kWidth, band_h);
+    lv_obj_align(label_, LV_ALIGN_TOP_MID, 0, kBottom - band_h);
+}
+
+void SubtitleBand::Sync() {
+    const bool show = visible_ && !text_.empty();
+    if (label_ == nullptr || show == shown_) {
+        shown_ = show && label_ != nullptr;
+        return;
+    }
+    if (show) {
+        lv_obj_move_foreground(label_);
+        lv_obj_remove_flag(label_, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(label_, LV_OBJ_FLAG_HIDDEN);
+    }
+    shown_ = show;
 }
 
 }  // namespace bmo
