@@ -14,6 +14,8 @@ public:
 
     void SetupUI() override;
     bool SetEmotion(const char* emotion) override;
+    void SetStatusChip(const char* status) override;
+    void SetStatus(const char* status) override;
     void SetTheme(Theme* theme) override;
     void SetPreviewImage(std::unique_ptr<LvglImage> image) override;
 
@@ -21,8 +23,9 @@ private:
     lv_obj_t* face_obj_ = nullptr;
     bmo::Face base_;  // the state's face
     bmo::Face face_;  // what's on screen: base_ plus motion
-    bmo::IdleMotion motion_;
+    bmo::FaceMotion motion_;
     bmo::FaceRenderer renderer_;
+    bmo::StatusChip chip_;
     lv_timer_t* animate_timer_ = nullptr;
 
     // Render timing, logged once a minute.
@@ -34,6 +37,7 @@ private:
 
     void ApplyColors();
     void UpdateFace(uint32_t now);
+    void SyncStatusLabel();
     void LogStats(uint32_t now);
     static void DrawFace(lv_event_t* e);
     static void Animate(lv_timer_t* timer);

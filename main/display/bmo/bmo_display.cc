@@ -46,8 +46,10 @@ void BmoDisplay::SetupUI() {
     // Just above the background container, below the status bar and subtitles.
     lv_obj_move_to_index(face_obj_, lv_obj_get_index(container_) + 1);
 
+    chip_.Create(lv_screen_active());
+
     lv_tick_set_cb(TickMs);
-    motion_ = bmo::IdleMotion(esp_random());
+    motion_ = bmo::FaceMotion(esp_random());
     bmo::FindPreset("neutral", &base_);
     const uint32_t now = lv_tick_get();
     motion_.SetOptions(bmo::MotionFor("neutral"), now);
@@ -72,8 +74,28 @@ bool BmoDisplay::SetEmotion(const char* emotion) {
     const uint32_t now = lv_tick_get();
     motion_.SetOptions(bmo::MotionFor(emotion), now);
     UpdateFace(now);
+    SetStatusChip(nullptr);  // a caption belongs to the emotion it came with
     // Every name gets a face (unknown ones show the idle face), so the request is always honoured.
     return true;
+}
+
+void BmoDisplay::SetStatusChip(const char* status) {
+    DisplayLockGuard lock(this);
+    const bool was_shown = chip_.shown();
+    chip_.Show(status);
+    // Back to the stock status text, unless a notification has its place.
+    const bool notifying =
+        notification_label_ != nullptr && !lv_obj_has_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
+    if (was_shown && !chip_.shown() && status_label_ != nullptr && !notifying) {
+        lv_obj_remove_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+    SyncStatusLabel();
+}
+
+void BmoDisplay::SetStatus(const char* status) {
+    DisplayLockGuard lock(this);
+    RgbLcdDisplay::SetStatus(status);  // shows the stock status text again
+    SyncStatusLabel();
 }
 
 void BmoDisplay::SetTheme(Theme* theme) {
@@ -134,6 +156,15 @@ void BmoDisplay::UpdateFace(uint32_t now) {
     }
 }
 
+// Call with the display lock held. The chip sits where the stock status text is, so that text stays
+// hidden while it shows (the base un-hides it in SetStatus and when a notification ends).
+void BmoDisplay::SyncStatusLabel() {
+    if (chip_.shown() && status_label_ != nullptr &&
+        !lv_obj_has_flag(status_label_, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_add_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 // Call with the display lock held.
 void BmoDisplay::LogStats(uint32_t now) {
     const uint32_t elapsed = now - stats_since_;
@@ -158,6 +189,7 @@ void BmoDisplay::Animate(lv_timer_t* timer) {
     auto* self = static_cast<BmoDisplay*>(lv_timer_get_user_data(timer));
     const uint32_t now = lv_tick_get();
     self->UpdateFace(now);
+    self->SyncStatusLabel();
     self->LogStats(now);
 }
 

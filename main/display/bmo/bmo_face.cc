@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
 
 namespace bmo {
 namespace {
@@ -18,6 +19,8 @@ constexpr float kMouthY = 270;
 constexpr float kPi = 3.14159265f;
 
 lv_color_t Hex(uint32_t c) { return lv_color_hex(c); }
+
+float Ease(float t) { return t * t * (3 - 2 * t); }
 
 // INK at `opa` over the plain SCREEN background, as one solid colour (strokes that overlap
 // themselves would darken at the joins if drawn translucent).
@@ -490,10 +493,11 @@ void FaceRenderer::DrawOverlay(const Face& f, float ox, float oy) {
     switch (f.overlay) {
         case Overlay::kNone:
             return;
-        case Overlay::kDots:  // one frame of the cycle: the middle dot is up
+        case Overlay::kDots:  // a raised dot is 6 px up and opaque; the rest at 45 %
             for (int i = 0; i < 3; i++) {
-                Fill(Ellipse(kCenterX + (i - 1) * 26 + ox, 332 - (i == 1 ? 6 : 0) + oy, 7, 7), ink,
-                     static_cast<lv_opa_t>(i == 1 ? 255 : 115));
+                const float up = Ease(1 - std::min(1.0f, std::fabs(f.dots - i)));
+                Fill(Ellipse(kCenterX + (i - 1) * 26 + ox, 332 - 6 * up + oy, 7, 7), ink,
+                     static_cast<lv_opa_t>(115 + 140 * up));
             }
             return;
         case Overlay::kLevel: {  // mic level bars, one frame
@@ -567,6 +571,58 @@ void FaceRenderer::Draw(lv_layer_t* layer, const lv_area_t& area, const Face& f)
     }
     DrawMouth(f, ox, oy);
     DrawOverlay(f, ox, oy);
+}
+
+namespace {
+constexpr int32_t kChipPadX = 16;
+constexpr int32_t kChipPadY = 4;
+}  // namespace
+
+void StatusChip::Create(lv_obj_t* parent) {
+    label_ = lv_label_create(parent);
+    lv_obj_set_style_bg_color(label_, Hex(kInkColor), 0);
+    lv_obj_set_style_bg_opa(label_, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(label_, Hex(kScreenColor), 0);
+    lv_obj_set_style_radius(label_, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_hor(label_, kChipPadX, 0);
+    lv_obj_set_style_pad_ver(label_, kChipPadY, 0);
+    lv_obj_set_style_text_align(label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(label_, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_align(label_, LV_ALIGN_TOP_MID, 0, kTop);
+    lv_obj_add_flag(label_, LV_OBJ_FLAG_HIDDEN);
+}
+
+void StatusChip::Show(const char* text) {
+    if (text == nullptr || text[0] == '\0') {
+        Hide();
+        return;
+    }
+    if (label_ == nullptr) return;
+    // The board's font has no "…" (the bridge ends shortened captions with it).
+    std::string line = text;
+    constexpr const char* kEllipsis = "\xE2\x80\xA6";
+    for (size_t at; (at = line.find(kEllipsis)) != std::string::npos;) {
+        line.replace(at, std::strlen(kEllipsis), "...");
+    }
+    lv_label_set_text(label_, line.c_str());
+    // One line, as wide as the text up to the maximum; longer text ends in dots.
+    const lv_font_t* font = lv_obj_get_style_text_font(label_, LV_PART_MAIN);
+    lv_point_t size;
+    lv_text_get_size(&size, line.c_str(), font,
+                     lv_obj_get_style_text_letter_space(label_, LV_PART_MAIN), 0, LV_COORD_MAX,
+                     LV_TEXT_FLAG_NONE);
+    lv_obj_set_size(label_, std::min(size.x + 2 * kChipPadX, kMaxWidth),
+                    lv_font_get_line_height(font) + 2 * kChipPadY);
+    lv_obj_move_foreground(label_);
+    lv_obj_remove_flag(label_, LV_OBJ_FLAG_HIDDEN);
+    shown_ = true;
+}
+
+void StatusChip::Hide() {
+    if (label_ != nullptr && shown_) {
+        lv_obj_add_flag(label_, LV_OBJ_FLAG_HIDDEN);
+    }
+    shown_ = false;
 }
 
 }  // namespace bmo

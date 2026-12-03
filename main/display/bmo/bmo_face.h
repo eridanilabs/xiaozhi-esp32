@@ -64,6 +64,7 @@ struct Face {
     float offset_y = 0;
     bool cheeks = false;
     Overlay overlay = Overlay::kNone;
+    float dots = 1;  // kDots: which dot is raised, 0..2; between two, both partly (the wave)
 
     bool operator==(const Face&) const = default;
 };
@@ -72,6 +73,23 @@ struct Face {
 bool FindPreset(const char* name, Face* face);
 extern const char* const kPresetNames[];
 extern const size_t kPresetCount;
+
+// The pill at the top centre showing what the bridge is doing ("Running command"). Doesn't move with
+// the face. Uses the parent's text font. Call with the display lock held.
+class StatusChip {
+public:
+    static constexpr int32_t kTop = 24;
+    static constexpr int32_t kMaxWidth = 432;
+
+    void Create(lv_obj_t* parent);
+    void Show(const char* text);  // empty text hides it
+    void Hide();
+    bool shown() const { return shown_; }
+
+private:
+    lv_obj_t* label_ = nullptr;
+    bool shown_ = false;
+};
 
 // Draws a Face into an LVGL layer, laid out for a 480x480 area. Call from an LV_EVENT_DRAW_MAIN
 // handler. Filled shapes and strokes are rasterised here into anti-aliased A8 masks (LVGL has no

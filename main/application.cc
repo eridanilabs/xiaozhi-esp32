@@ -708,9 +708,15 @@ void Application::InitializeProtocol() {
             }
         } else if (strcmp(type->valuestring, "llm") == 0) {
             auto emotion = cJSON_GetObjectItem(root, "emotion");
+            // BMO: an optional "status" captions the emotion; an emotion without one clears it.
+            auto status = cJSON_GetObjectItem(root, "status");
+            std::string status_str = cJSON_IsString(status) ? status->valuestring : "";
             if (cJSON_IsString(emotion)) {
-                Schedule([display, emotion_str = std::string(emotion->valuestring)]() {
+                Schedule([display, emotion_str = std::string(emotion->valuestring),
+                          status_str = std::move(status_str)]() {
+                    DisplayLockGuard lock(display);  // one frame: no face without its caption
                     display->SetEmotion(emotion_str.c_str());
+                    display->SetStatusChip(status_str.c_str());
                 });
             }
         } else if (strcmp(type->valuestring, "mcp") == 0) {

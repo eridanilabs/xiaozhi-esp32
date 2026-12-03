@@ -44,6 +44,9 @@ MotionOptions MotionFor(const char* state) {
     if (std::strcmp(state, "sleepy") == 0) {
         return {};  // eyes shut, the z's are the motion
     }
+    if (std::strcmp(state, "thinking") == 0) {
+        return {.blink = true, .dart = true, .dots = true};
+    }
     Face face;
     if (std::strcmp(state, "neutral") == 0 || !FindPreset(state, &face)) {
         return {.blink = true, .glance = true, .bob = true};
@@ -53,13 +56,15 @@ MotionOptions MotionFor(const char* state) {
     return {.blink = true};
 }
 
-void IdleMotion::SetOptions(const MotionOptions& options, uint32_t now) {
+void FaceMotion::SetOptions(const MotionOptions& options, uint32_t now) {
     if (options.blink && !options_.blink) ScheduleBlink(now);
     if (options.glance && !options_.glance) ScheduleGlance(now);
+    if (options.dart && !options_.dart) dart_since_ = now;
+    if (options.dots && !options_.dots) dots_since_ = now;
     options_ = options;
 }
 
-void IdleMotion::Apply(uint32_t now, Face* face) {
+void FaceMotion::Apply(uint32_t now, Face* face) {
     if (options_.blink) {
         const float lid = BlinkLid(now);
         face->left.lid = std::max(face->left.lid, lid);
@@ -74,14 +79,27 @@ void IdleMotion::Apply(uint32_t now, Face* face) {
         const float phase = static_cast<float>(now % kBobPeriod) / kBobPeriod;
         face->offset_y += std::round(kBobAmplitude * std::sin(2 * kPi * phase));
     }
+    if (options_.dart) {
+        // Right, left, right…: each jump eases over kDartMove, the first from the preset's look.
+        const uint32_t t = now - dart_since_;
+        const uint32_t jump = t / kDartPeriod;
+        const float to = jump % 2 == 0 ? kDartX : -kDartX;
+        const float from = jump == 0 ? face->look_x : -to;
+        face->look_x = from + (to - from) * Ease(static_cast<float>(t % kDartPeriod) / kDartMove);
+    }
+    if (options_.dots) {
+        // -1 (none raised) .. 3 (none): each dot rises and falls in turn, kDotStep apart.
+        const uint32_t cycle = 4 * kDotStep;
+        face->dots = static_cast<float>((now - dots_since_) % cycle) / kDotStep - 1;
+    }
 }
 
-void IdleMotion::ScheduleBlink(uint32_t after) {
+void FaceMotion::ScheduleBlink(uint32_t after) {
     blink_at_ = after + static_cast<uint32_t>(random_.Uniform(kBlinkGapMin, kBlinkGapMax));
     double_blink_ = random_.Chance(kDoubleBlinkChance);
 }
 
-void IdleMotion::ScheduleGlance(uint32_t after) {
+void FaceMotion::ScheduleGlance(uint32_t after) {
     glance_at_ = after + static_cast<uint32_t>(random_.Uniform(kGlanceGapMin, kGlanceGapMax));
     glance_hold_ = static_cast<uint32_t>(random_.Uniform(kGlanceHoldMin, kGlanceHoldMax));
     // At least half the range sideways, so every glance is visible.
@@ -89,7 +107,7 @@ void IdleMotion::ScheduleGlance(uint32_t after) {
     glance_y_ = random_.Uniform(-kGlanceY, kGlanceY);
 }
 
-float IdleMotion::BlinkLid(uint32_t now) {
+float FaceMotion::BlinkLid(uint32_t now) {
     while (Reached(now, blink_at_ + kBlinkLength)) {
         const uint32_t end = blink_at_ + kBlinkLength;
         if (double_blink_) {
@@ -103,7 +121,7 @@ float IdleMotion::BlinkLid(uint32_t now) {
     return Envelope(now - blink_at_, kBlinkClose, kBlinkHold, kBlinkOpen);
 }
 
-float IdleMotion::GlanceAmount(uint32_t now) {
+float FaceMotion::GlanceAmount(uint32_t now) {
     while (Reached(now, glance_at_ + kGlanceOut + glance_hold_ + kGlanceBack)) {
         ScheduleGlance(glance_at_ + kGlanceOut + glance_hold_ + kGlanceBack);
     }
