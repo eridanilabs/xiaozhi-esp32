@@ -1,5 +1,8 @@
 #include "wifi_board.h"
 #include "display/lcd_display.h"
+#if CONFIG_BMO_FACE
+#include "display/bmo/bmo_display.h"
+#endif
 #include "esp_lcd_st7701.h"
 
 #include "codecs/box_audio_codec.h"
@@ -233,7 +236,11 @@ private:
         ESP_ERROR_CHECK(esp_lcd_new_panel_st7701(panel_io, &panel_config, &panel_handle));
         esp_lcd_panel_init(panel_handle);
 
+#if CONFIG_BMO_FACE
+        display_ = new BmoDisplay(panel_io, panel_handle,
+#else
         display_ = new RgbLcdDisplay(panel_io, panel_handle,
+#endif
                                   DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X,
                                   DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
     }

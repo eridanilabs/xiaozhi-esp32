@@ -976,6 +976,15 @@ config JC4827W543_EXTERNAL_AMP
         what a stock unit uses. Enable this only if you drive an external I2S
         amplifier from the expansion headers instead.
 
+config BMO_FACE
+    bool "BMO face (eridanilabs/bmo) instead of the emoji"
+    depends on BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_4B && USE_DEFAULT_MESSAGE_STYLE
+    default n
+    help
+        Draw an original, BMO-inspired animated face on a mint screen in place of
+        the stock emoji, keeping the status bar and subtitles. See
+        docs/face-design.md in eridanilabs/bmo.
+
 config USE_MULTILINE_CHAT_MESSAGE
     bool "Use multiline chat message display (default mode only)"
     depends on USE_DEFAULT_MESSAGE_STYLE
