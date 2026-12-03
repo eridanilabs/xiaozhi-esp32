@@ -65,6 +65,7 @@ struct Face {
     bool cheeks = false;
     Overlay overlay = Overlay::kNone;
     float dots = 1;  // kDots: which dot is raised, 0..2; between two, both partly (the wave)
+    float level = 1;  // kLevel: mic level 0..1 (1 draws the mockup's bars)
 
     bool operator==(const Face&) const = default;
 };

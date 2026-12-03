@@ -500,10 +500,10 @@ void FaceRenderer::DrawOverlay(const Face& f, float ox, float oy) {
                      static_cast<lv_opa_t>(115 + 140 * up));
             }
             return;
-        case Overlay::kLevel: {  // mic level bars, one frame
+        case Overlay::kLevel: {  // mic level bars: 6 px at silence, the mockup's heights at 1
             const float heights[] = {10, 22, 34, 22, 10};
             for (int i = 0; i < 5; i++) {
-                const float h = heights[i];
+                const float h = 6 + f.level * (heights[i] - 6);
                 Fill(RoundRect(kCenterX + (i - 2) * 18 - 5 + ox, 336 - h / 2 + oy, 10, h, 5), ink,
                      static_cast<lv_opa_t>(204));
             }

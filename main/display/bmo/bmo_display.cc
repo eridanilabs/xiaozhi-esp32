@@ -5,7 +5,10 @@
 #include <esp_random.h>
 #include <esp_timer.h>
 
+#include "application.h"
+
 #include <algorithm>
+#include <cstring>
 #include <initializer_list>
 
 #define TAG "BmoDisplay"
@@ -50,9 +53,8 @@ void BmoDisplay::SetupUI() {
 
     lv_tick_set_cb(TickMs);
     motion_ = bmo::FaceMotion(esp_random());
-    bmo::FindPreset("neutral", &base_);
     const uint32_t now = lv_tick_get();
-    motion_.SetOptions(bmo::MotionFor("neutral"), now);
+    ApplyState(now);
     stats_since_ = now;
     animate_timer_ = lv_timer_create(Animate, kAnimatePeriodMs, this);
     lv_display_add_event_cb(display_, OnRender, LV_EVENT_RENDER_START, this);
@@ -68,11 +70,9 @@ bool BmoDisplay::SetEmotion(const char* emotion) {
     }
     ESP_LOGI(TAG, "emotion: %s", emotion);
     DisplayLockGuard lock(this);
-    if (!bmo::FindPreset(emotion, &base_)) {
-        bmo::FindPreset("neutral", &base_);
-    }
+    emotion_ = emotion;
     const uint32_t now = lv_tick_get();
-    motion_.SetOptions(bmo::MotionFor(emotion), now);
+    ApplyState(now);
     UpdateFace(now);
     SetStatusChip(nullptr);  // a caption belongs to the emotion it came with
     // Every name gets a face (unknown ones show the idle face), so the request is always honoured.
@@ -96,6 +96,17 @@ void BmoDisplay::SetStatus(const char* status) {
     DisplayLockGuard lock(this);
     RgbLcdDisplay::SetStatus(status);  // shows the stock status text again
     SyncStatusLabel();
+}
+
+void BmoDisplay::SetChatMessage(const char* role, const char* content) {
+    DisplayLockGuard lock(this);
+    RgbLcdDisplay::SetChatMessage(role, content);
+    // The user's transcript: BMO heard it.
+    if (role != nullptr && std::strcmp(role, "user") == 0 && content != nullptr && content[0]) {
+        const uint32_t now = lv_tick_get();
+        motion_.StartHeard(now);
+        UpdateFace(now);
+    }
 }
 
 void BmoDisplay::SetTheme(Theme* theme) {
@@ -140,6 +151,23 @@ void BmoDisplay::ApplyColors() {
         }
     }
     lv_obj_invalidate(face_obj_);
+}
+
+// Call with the display lock held. The emotion wins, except that the firmware's own `neutral`
+// gives way to the device state's face (listening). State transitions are #51.
+void BmoDisplay::ApplyState(uint32_t now) {
+    const char* state = emotion_.c_str();
+    if (emotion_ == "neutral" && device_state_ == kDeviceStateListening) {
+        state = "listening";
+    }
+    if (state_ == state) {
+        return;
+    }
+    state_ = state;
+    if (!bmo::FindPreset(state, &base_)) {
+        bmo::FindPreset("neutral", &base_);
+    }
+    motion_.SetOptions(bmo::MotionFor(state), now);
 }
 
 // Call with the display lock held. Redraws only when the face changed: every redraw is a full
@@ -188,6 +216,10 @@ void BmoDisplay::LogStats(uint32_t now) {
 void BmoDisplay::Animate(lv_timer_t* timer) {
     auto* self = static_cast<BmoDisplay*>(lv_timer_get_user_data(timer));
     const uint32_t now = lv_tick_get();
+    auto& app = Application::GetInstance();
+    self->device_state_ = app.GetDeviceState();
+    self->ApplyState(now);
+    self->motion_.SetInputLevel(app.GetAudioService().GetInputLevel());
     self->UpdateFace(now);
     self->SyncStatusLabel();
     self->LogStats(now);

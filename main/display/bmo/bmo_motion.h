@@ -29,6 +29,7 @@ struct MotionOptions {
     bool bob = false;
     bool dart = false;  // eyes jump from side to side (thinking)
     bool dots = false;  // the dots overlay rises one dot at a time (thinking)
+    bool level = false;  // the level bars follow the mic (listening)
 };
 
 // The motion for a preset name (unknown names get the idle face, so they move like it).
@@ -60,6 +61,15 @@ public:
     static constexpr uint32_t kDartMove = 160;
     static constexpr float kDartX = 18;
     static constexpr uint32_t kDotStep = 300;
+    static constexpr float kLevelAttack = 50;   // ms time constants
+    static constexpr float kLevelRelease = 150;
+    static constexpr float kLevelSteps = 28;  // the middle bar's height range, so 1 px per step
+    static constexpr uint32_t kPulsePeriod = 1200;
+    static constexpr float kPulseLevel = 0.15f;
+    static constexpr uint32_t kHeardNodDown = 120;
+    static constexpr uint32_t kHeardNodUp = 200;
+    static constexpr uint32_t kHeardLength = 450;
+    static constexpr float kHeardNod = 10;
 
     explicit FaceMotion(uint32_t seed = 1) : random_(seed) {}
 
@@ -67,9 +77,15 @@ public:
     // from `now`; ones that keep going carry on undisturbed.
     void SetOptions(const MotionOptions& options, uint32_t now);
 
+    // The mic level, 0..1, as often as it's known; the bars follow it smoothed.
+    void SetInputLevel(float level) { level_target_ = level; }
+
+    // Plays the heard nod from `now`: happy eyes and a big smile over the face for kHeardLength.
+    void StartHeard(uint32_t now);
+
     // Writes the motion at `now` over `face`: lowers both lids for a blink, adds the glance to
     // `look_x`/`look_y` and the bob (whole pixels, so a still face isn't redrawn) to `offset_y`,
-    // moves `look_x` for the dart and sets `dots`.
+    // moves `look_x` for the dart, sets `dots` and `level`, and plays the heard nod.
     void Apply(uint32_t now, Face* face);
 
 private:
@@ -83,6 +99,11 @@ private:
     float glance_y_ = 0;
     uint32_t dart_since_ = 0;
     uint32_t dots_since_ = 0;
+    float level_target_ = 0;
+    float level_ = 0;
+    uint32_t level_at_ = 0;  // when level_ was last brought up to date
+    uint32_t heard_at_ = 0;
+    bool heard_ = false;
 
     void ScheduleBlink(uint32_t after);
     void ScheduleGlance(uint32_t after);

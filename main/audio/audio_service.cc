@@ -1,5 +1,7 @@
 #include "audio_service.h"
 #include <esp_log.h>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
@@ -24,6 +26,27 @@
 #endif
 
 #define TAG "AudioService"
+
+namespace {
+
+// BMO: the RMS of a frame mapped from kLevelFloorDb..kLevelCeilDb dBFS to 0..1.
+constexpr float kLevelFloorDb = -55;
+constexpr float kLevelCeilDb = -15;
+
+float SpeechLevel(const std::vector<int16_t>& pcm) {
+    if (pcm.empty()) {
+        return 0;
+    }
+    double sum = 0;
+    for (int16_t s : pcm) {
+        sum += static_cast<double>(s) * s;
+    }
+    const double rms = std::sqrt(sum / pcm.size()) / 32768.0;
+    const float db = rms > 0 ? 20 * std::log10(static_cast<float>(rms)) : kLevelFloorDb;
+    return std::clamp((db - kLevelFloorDb) / (kLevelCeilDb - kLevelFloorDb), 0.0f, 1.0f);
+}
+
+}  // namespace
 
 AudioService::AudioService() { event_group_ = xEventGroupCreate(); }
 
@@ -85,6 +108,7 @@ void AudioService::Initialize(AudioCodec* codec) {
     audio_engine_ = std::make_unique<LiteAudioEngine>();
 #endif
     audio_engine_->OnOutput([this](std::vector<int16_t>&& data) {
+        input_level_.store(SpeechLevel(data), std::memory_order_relaxed);
         PushTaskToEncodeQueue(kAudioTaskTypeEncodeToSendQueue, std::move(data));
     });
     audio_engine_->OnVadStateChange([this](bool speaking) {
@@ -731,6 +755,7 @@ void AudioService::EnableVoiceProcessing(bool enable) {
         if (audio_engine_initialized_) {
             audio_engine_->EnableVoiceProcessing(false);
         }
+        input_level_.store(0, std::memory_order_relaxed);
         xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_PROCESSOR_RUNNING);
     }
 }

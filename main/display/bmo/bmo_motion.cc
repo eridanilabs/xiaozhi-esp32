@@ -47,6 +47,9 @@ MotionOptions MotionFor(const char* state) {
     if (std::strcmp(state, "thinking") == 0) {
         return {.blink = true, .dart = true, .dots = true};
     }
+    if (std::strcmp(state, "listening") == 0) {
+        return {.blink = true, .level = true};
+    }
     Face face;
     if (std::strcmp(state, "neutral") == 0 || !FindPreset(state, &face)) {
         return {.blink = true, .glance = true, .bob = true};
@@ -61,7 +64,16 @@ void FaceMotion::SetOptions(const MotionOptions& options, uint32_t now) {
     if (options.glance && !options_.glance) ScheduleGlance(now);
     if (options.dart && !options_.dart) dart_since_ = now;
     if (options.dots && !options_.dots) dots_since_ = now;
+    if (options.level && !options_.level) {
+        level_ = 0;
+        level_at_ = now;
+    }
     options_ = options;
+}
+
+void FaceMotion::StartHeard(uint32_t now) {
+    heard_at_ = now;
+    heard_ = true;
 }
 
 void FaceMotion::Apply(uint32_t now, Face* face) {
@@ -91,6 +103,40 @@ void FaceMotion::Apply(uint32_t now, Face* face) {
         // -1 (none raised) .. 3 (none): each dot rises and falls in turn, kDotStep apart.
         const uint32_t cycle = 4 * kDotStep;
         face->dots = static_cast<float>((now - dots_since_) % cycle) / kDotStep - 1;
+    }
+    if (options_.level) {
+        const float dt = static_cast<float>(now - level_at_);
+        level_at_ = now;
+        const float tau = level_target_ > level_ ? kLevelAttack : kLevelRelease;
+        level_ += (level_target_ - level_) * (1 - std::exp(-dt / tau));
+        // In silence the bars breathe a little, so the face still looks like it's listening.
+        const float phase = static_cast<float>(now % kPulsePeriod) / kPulsePeriod;
+        const float pulse = kPulseLevel * (0.5f - 0.5f * std::cos(2 * kPi * phase));
+        // Whole steps, so a steady level doesn't redraw.
+        face->level = std::round(std::clamp(std::max(level_, pulse), 0.0f, 1.0f) * kLevelSteps) /
+                      kLevelSteps;
+    }
+    if (heard_ && Reached(now, heard_at_)) {
+        const uint32_t t = now - heard_at_;
+        if (t >= kHeardLength) {
+            heard_ = false;
+        } else {
+            // Over whatever is showing: the heard preset's eyes and mouth, eyes ahead, and a nod.
+            Face heard;
+            FindPreset("heard", &heard);
+            face->left = heard.left;
+            face->right = heard.right;
+            face->left_brow = heard.left_brow;
+            face->right_brow = heard.right_brow;
+            face->look_x = heard.look_x;
+            face->look_y = heard.look_y;
+            face->mouth = heard.mouth;
+            face->mouth_w = heard.mouth_w;
+            face->curve = heard.curve;
+            face->open = heard.open;
+            face->mouth_dx = heard.mouth_dx;
+            face->offset_y += kHeardNod * Envelope(t, kHeardNodDown, 0, kHeardNodUp);
+        }
     }
 }
 

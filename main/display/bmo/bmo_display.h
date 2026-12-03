@@ -1,7 +1,10 @@
 #ifndef BMO_DISPLAY_H
 #define BMO_DISPLAY_H
 
+#include "device_state.h"
 #include "lcd_display.h"
+
+#include <string>
 
 #include "bmo_face.h"
 #include "bmo_motion.h"
@@ -16,11 +19,15 @@ public:
     bool SetEmotion(const char* emotion) override;
     void SetStatusChip(const char* status) override;
     void SetStatus(const char* status) override;
+    void SetChatMessage(const char* role, const char* content) override;
     void SetTheme(Theme* theme) override;
     void SetPreviewImage(std::unique_ptr<LvglImage> image) override;
 
 private:
     lv_obj_t* face_obj_ = nullptr;
+    std::string emotion_ = "neutral";  // the last SetEmotion
+    DeviceState device_state_ = kDeviceStateUnknown;
+    std::string state_;  // the preset showing, from the emotion and the device state
     bmo::Face base_;  // the state's face
     bmo::Face face_;  // what's on screen: base_ plus motion
     bmo::FaceMotion motion_;
@@ -36,6 +43,7 @@ private:
     uint32_t stats_since_ = 0;
 
     void ApplyColors();
+    void ApplyState(uint32_t now);
     void UpdateFace(uint32_t now);
     void SyncStatusLabel();
     void LogStats(uint32_t now);
