@@ -25,6 +25,21 @@ float Envelope(uint32_t t, uint32_t out, uint32_t hold, uint32_t back) {
     return 1 - Ease(static_cast<float>(t - out - hold) / back);
 }
 
+// The shake's sideways offset `t` ms in: 0 -> +8 over half a swing, then a whole swing to -8, one
+// back to +8, and half a swing to rest.
+float ShakeX(uint32_t t) {
+    constexpr uint32_t s = FaceMotion::kShakeSwing;
+    constexpr float x = FaceMotion::kShakeX;
+    const uint32_t at[] = {0, s / 2, s * 3 / 2, s * 5 / 2, s * 3};
+    const float to[] = {0, x, -x, x, 0};
+    for (int i = 1; i < 5; i++) {
+        if (t < at[i]) {
+            return to[i - 1] + (to[i] - to[i - 1]) * (t - at[i - 1]) / (at[i] - at[i - 1]);
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 uint32_t Random::Next() {
@@ -50,6 +65,12 @@ MotionOptions MotionFor(const char* state) {
     if (std::strcmp(state, "listening") == 0) {
         return {.blink = true, .level = true};
     }
+    if (std::strcmp(state, "questioning") == 0) {
+        return {.blink = true, .question = true};
+    }
+    if (std::strcmp(state, "error") == 0) {
+        return {.shake = true};  // x eyes don't blink
+    }
     Face face;
     if (std::strcmp(state, "neutral") == 0 || !FindPreset(state, &face)) {
         return {.blink = true, .glance = true, .bob = true};
@@ -67,6 +88,10 @@ void FaceMotion::SetOptions(const MotionOptions& options, uint32_t now) {
     if (options.level && !options_.level) {
         level_ = 0;
         level_at_ = now;
+    }
+    if (options.shake && !options_.shake) {
+        shake_at_ = now;
+        shaking_ = true;
     }
     options_ = options;
 }
@@ -115,6 +140,20 @@ void FaceMotion::Apply(uint32_t now, Face* face) {
         // Whole steps, so a steady level doesn't redraw.
         face->level = std::round(std::clamp(std::max(level_, pulse), 0.0f, 1.0f) * kLevelSteps) /
                       kLevelSteps;
+    }
+    if (options_.question) {
+        // Bobs down and up while it rocks, a quarter of a cycle apart, in whole pixels and degrees.
+        const float a = 2 * kPi * static_cast<float>(now % kQuestionPeriod) / kQuestionPeriod;
+        face->mark_dy = std::round(kQuestionBob * std::sin(a));
+        face->mark_angle = std::round(kQuestionTilt * std::cos(a));
+    }
+    if (options_.shake && shaking_) {
+        const uint32_t t = now - shake_at_;
+        if (t >= kShakeLength) {
+            shaking_ = false;
+        } else {
+            face->offset_x += std::round(ShakeX(t));
+        }
     }
     if (heard_ && Reached(now, heard_at_)) {
         const uint32_t t = now - heard_at_;

@@ -5,7 +5,7 @@
 
 #include "bmo_face.h"
 
-// The face's own animation (blinks, glances, the thinking dart and dots), as plain functions of time
+// The face's own animation (blinks, glances, the thinking dart and dots, ...), as plain functions of time
 // so the host preview tool runs the same code. Design: docs/face-design.md in eridanilabs/bmo (the
 // States table).
 namespace bmo {
@@ -30,6 +30,8 @@ struct MotionOptions {
     bool dart = false;  // eyes jump from side to side (thinking)
     bool dots = false;  // the dots overlay rises one dot at a time (thinking)
     bool level = false;  // the level bars follow the mic (listening)
+    bool question = false;  // the "?" bobs and rocks (questioning)
+    bool shake = false;  // the face shakes once when the state starts (error)
 };
 
 // The motion for a preset name (unknown names get the idle face, so they move like it).
@@ -70,6 +72,12 @@ public:
     static constexpr uint32_t kHeardNodUp = 200;
     static constexpr uint32_t kHeardLength = 450;
     static constexpr float kHeardNod = 10;
+    static constexpr uint32_t kQuestionPeriod = 1200;
+    static constexpr float kQuestionBob = 6;
+    static constexpr float kQuestionTilt = 8;
+    static constexpr uint32_t kShakeSwing = 60;  // three swings: +8, -8, +8 px and back
+    static constexpr uint32_t kShakeLength = 3 * kShakeSwing;
+    static constexpr float kShakeX = 8;
 
     explicit FaceMotion(uint32_t seed = 1) : random_(seed) {}
 
@@ -85,7 +93,8 @@ public:
 
     // Writes the motion at `now` over `face`: lowers both lids for a blink, adds the glance to
     // `look_x`/`look_y` and the bob (whole pixels, so a still face isn't redrawn) to `offset_y`,
-    // moves `look_x` for the dart, sets `dots` and `level`, and plays the heard nod.
+    // moves `look_x` for the dart, sets `dots`, `level` and the "?"'s `mark_dy`/`mark_angle`, adds
+    // the shake to `offset_x`, and plays the heard nod.
     void Apply(uint32_t now, Face* face);
 
 private:
@@ -104,6 +113,8 @@ private:
     uint32_t level_at_ = 0;  // when level_ was last brought up to date
     uint32_t heard_at_ = 0;
     bool heard_ = false;
+    uint32_t shake_at_ = 0;
+    bool shaking_ = false;
 
     void ScheduleBlink(uint32_t after);
     void ScheduleGlance(uint32_t after);

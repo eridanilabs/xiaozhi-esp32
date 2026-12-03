@@ -797,8 +797,12 @@ void Application::Alert(const char* status, const char* message, const char* emo
                         const std::string_view& sound) {
     ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
     auto display = Board::GetInstance().GetDisplay();
-    display->SetStatus(status);
-    display->SetEmotion(emotion);
+    {
+        DisplayLockGuard lock(display);  // BMO: one frame, face with its (red) status chip
+        display->SetStatus(status);
+        display->SetEmotion(emotion);
+        display->SetStatusChip(status, true);
+    }
     display->SetChatMessage("system", message);
     if (!sound.empty()) {
         audio_service_.PlaySound(sound);

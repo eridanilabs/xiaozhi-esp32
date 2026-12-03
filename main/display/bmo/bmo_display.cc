@@ -79,10 +79,11 @@ bool BmoDisplay::SetEmotion(const char* emotion) {
     return true;
 }
 
-void BmoDisplay::SetStatusChip(const char* status) {
+void BmoDisplay::SetStatusChip(const char* status, bool alert) {
     DisplayLockGuard lock(this);
     const bool was_shown = chip_.shown();
-    chip_.Show(status);
+    // Red for trouble (errors, the bridge's sad alerts); other alerts (activation, upgrades) in ink.
+    chip_.Show(status, alert && (state_ == "error" || state_ == "sad" || state_ == "crying"));
     // Back to the stock status text, unless a notification has its place.
     const bool notifying =
         notification_label_ != nullptr && !lv_obj_has_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
@@ -153,20 +154,18 @@ void BmoDisplay::ApplyColors() {
     lv_obj_invalidate(face_obj_);
 }
 
-// Call with the display lock held. The emotion wins, except that the firmware's own `neutral`
-// gives way to the device state's face (listening). State transitions are #51.
+// Call with the display lock held. The emotion's preset wins, except that the idle face gives way to
+// the device state's face (listening). State transitions are #51.
 void BmoDisplay::ApplyState(uint32_t now) {
-    const char* state = emotion_.c_str();
-    if (emotion_ == "neutral" && device_state_ == kDeviceStateListening) {
+    const char* state = bmo::PresetFor(emotion_.c_str());
+    if (std::strcmp(state, "neutral") == 0 && device_state_ == kDeviceStateListening) {
         state = "listening";
     }
     if (state_ == state) {
         return;
     }
     state_ = state;
-    if (!bmo::FindPreset(state, &base_)) {
-        bmo::FindPreset("neutral", &base_);
-    }
+    bmo::FindPreset(state, &base_);
     motion_.SetOptions(bmo::MotionFor(state), now);
 }
 

@@ -49,8 +49,9 @@ public:
     // physical refresh has already completed. Callers are free to ignore the result.
     virtual bool SetEmotion(const char* emotion);
     virtual void SetChatMessage(const char* role, const char* content);
-    // What the server says it's doing ("Running command"); empty clears it. BMO extension.
-    virtual void SetStatusChip(const char* status) {}
+    // What the server says it's doing ("Running command"), or an alert's status (alert true); empty
+    // clears it. BMO extension.
+    virtual void SetStatusChip(const char* status, bool alert = false) {}
     // Remove a matching message without clearing newer content, when supported.
     virtual void RemoveChatMessage(const char* role, const char* content) {}
     virtual void ClearChatMessages();

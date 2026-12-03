@@ -239,6 +239,33 @@ bool FindPreset(const char* name, Face* face) {
     return false;
 }
 
+const char* PresetFor(const char* emotion) {
+    static const struct {
+        const char* name;
+        const char* preset;
+    } kAliases[] = {
+        {"confused", "questioning"}, {"laughing", "happy"},  {"funny", "happy"},
+        {"relaxed", "happy"},        {"confident", "happy"}, {"shocked", "surprised"},
+        {"kissy", "loving"},         {"delicious", "silly"}, {"warning", "error"},
+        {"cancel", "error"},         {"cloud_off", "error"}, {"download", "thinking"},
+        {"cloud_download", "thinking"},
+    };
+    if (emotion == nullptr) {
+        return "neutral";
+    }
+    for (const auto& alias : kAliases) {
+        if (std::strcmp(alias.name, emotion) == 0) {
+            return alias.preset;
+        }
+    }
+    for (size_t i = 0; i < kPresetCount; i++) {
+        if (std::strcmp(kPresetNames[i], emotion) == 0) {
+            return kPresetNames[i];
+        }
+    }
+    return "neutral";
+}
+
 uint8_t* FaceRenderer::NewMask(int32_t w, int32_t h, lv_image_dsc_t** image) {
     if (used_ == masks_.size()) {
         masks_.emplace_back();
@@ -510,12 +537,23 @@ void FaceRenderer::DrawOverlay(const Face& f, float ox, float oy) {
             return;
         }
         case Overlay::kQuestion: {  // a stroked "?", so no 72 px font is needed
-            const float x = 387 + ox, y = 103 + oy, r = 14;
+            const float x = 387 + ox, y = 103 + oy + f.mark_dy, r = 14;
             Points hook;
             AddArc(hook, x, y, r, r, kPi * 200 / 180, kPi * 450 / 180);
             hook.push_back({x, y + r + 5});
+            Points dot = Ellipse(x, y + r + 17, 6.5f, 6.5f);
+            if (f.mark_angle != 0) {  // lean it around its middle
+                const float a = f.mark_angle * kPi / 180, ca = std::cos(a), sa = std::sin(a);
+                const Point c = {x, y + 10};
+                for (Points* pts : {&hook, &dot}) {
+                    for (Point& p : *pts) {
+                        const float dx = p.x - c.x, dy = p.y - c.y;
+                        p = {c.x + dx * ca - dy * sa, c.y + dx * sa + dy * ca};
+                    }
+                }
+            }
             Stroke(hook, 11, ink);
-            Fill(Ellipse(x, y + r + 17, 6.5f, 6.5f), ink);
+            Fill(dot, ink);
             return;
         }
         case Overlay::kZzz:
@@ -592,7 +630,7 @@ void StatusChip::Create(lv_obj_t* parent) {
     lv_obj_add_flag(label_, LV_OBJ_FLAG_HIDDEN);
 }
 
-void StatusChip::Show(const char* text) {
+void StatusChip::Show(const char* text, bool alert) {
     if (text == nullptr || text[0] == '\0') {
         Hide();
         return;
@@ -605,6 +643,8 @@ void StatusChip::Show(const char* text) {
         line.replace(at, std::strlen(kEllipsis), "...");
     }
     lv_label_set_text(label_, line.c_str());
+    lv_obj_set_style_bg_color(label_, Hex(alert ? kAlertColor : kInkColor), 0);
+    lv_obj_set_style_text_color(label_, alert ? lv_color_white() : Hex(kScreenColor), 0);
     // One line, as wide as the text up to the maximum; longer text ends in dots.
     const lv_font_t* font = lv_obj_get_style_text_font(label_, LV_PART_MAIN);
     lv_point_t size;

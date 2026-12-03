@@ -17,7 +17,7 @@ public:
 
     void SetupUI() override;
     bool SetEmotion(const char* emotion) override;
-    void SetStatusChip(const char* status) override;
+    void SetStatusChip(const char* status, bool alert = false) override;
     void SetStatus(const char* status) override;
     void SetChatMessage(const char* role, const char* content) override;
     void SetTheme(Theme* theme) override;

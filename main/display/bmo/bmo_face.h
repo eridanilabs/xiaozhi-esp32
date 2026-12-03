@@ -66,6 +66,8 @@ struct Face {
     Overlay overlay = Overlay::kNone;
     float dots = 1;  // kDots: which dot is raised, 0..2; between two, both partly (the wave)
     float level = 1;  // kLevel: mic level 0..1 (1 draws the mockup's bars)
+    float mark_dy = 0;     // kQuestion: the "?" moves down by this (px)...
+    float mark_angle = 0;  // ...and leans right by this (degrees)
 
     bool operator==(const Face&) const = default;
 };
@@ -75,6 +77,10 @@ bool FindPreset(const char* name, Face* face);
 extern const char* const kPresetNames[];
 extern const size_t kPresetCount;
 
+// The preset for an emotion or alert icon name (docs/face-design.md, Emotion mapping): a preset's
+// own name, an alias such as "confused" -> "questioning" or "cancel" -> "error", else "neutral".
+const char* PresetFor(const char* emotion);
+
 // The pill at the top centre showing what the bridge is doing ("Running command"). Doesn't move with
 // the face. Uses the parent's text font. Call with the display lock held.
 class StatusChip {
@@ -83,7 +89,7 @@ public:
     static constexpr int32_t kMaxWidth = 432;
 
     void Create(lv_obj_t* parent);
-    void Show(const char* text);  // empty text hides it
+    void Show(const char* text, bool alert = false);  // empty text hides it; alert: red
     void Hide();
     bool shown() const { return shown_; }
 
