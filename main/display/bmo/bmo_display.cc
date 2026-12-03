@@ -254,6 +254,39 @@ void BmoDisplay::Animate(lv_timer_t* timer) {
     self->UpdateFace(now);
     self->SyncStatusLabel();
     self->LogStats(now);
+    self->AttachTouch();
+}
+
+// Call with the display lock held. The board adds its touch panel after it builds the display, so
+// this looks for it on every animation tick until it's there. LVGL sends the panel's own events
+// whatever object is under the finger.
+void BmoDisplay::AttachTouch() {
+    if (touch_ != nullptr) {
+        return;
+    }
+    for (lv_indev_t* indev = lv_indev_get_next(nullptr); indev != nullptr;
+         indev = lv_indev_get_next(indev)) {
+        if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER &&
+            lv_indev_get_display(indev) == display_) {
+            touch_ = indev;
+            lv_indev_add_event_cb(indev, OnTap, LV_EVENT_SHORT_CLICKED, this);
+            ESP_LOGI(TAG, "Touch: tap to talk or to interrupt");
+            return;
+        }
+    }
+}
+
+// A tap anywhere on the screen (not a long press) does what a click of BOOT does: idle starts
+// listening, speaking stops BMO, listening closes the audio channel. In other states (starting,
+// Wi-Fi setup, activation, an upgrade) BOOT does other things, so a stray tap does nothing.
+void BmoDisplay::OnTap(lv_event_t*) {
+    auto& app = Application::GetInstance();
+    const DeviceState state = app.GetDeviceState();
+    ESP_LOGI(TAG, "Tap (device state %d)", static_cast<int>(state));
+    if (state == kDeviceStateIdle || state == kDeviceStateListening ||
+        state == kDeviceStateSpeaking) {
+        app.ToggleChatState();
+    }
 }
 
 void BmoDisplay::OnRender(lv_event_t* e) {

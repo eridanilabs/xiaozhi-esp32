@@ -35,6 +35,7 @@ private:
     bmo::FaceRenderer renderer_;
     bmo::StatusChip chip_;
     lv_timer_t* animate_timer_ = nullptr;
+    lv_indev_t* touch_ = nullptr;  // the touch panel, once the board has added it
 
     // Render timing, logged once a minute.
     uint32_t render_start_us_ = 0;
@@ -51,6 +52,8 @@ private:
     static void DrawFace(lv_event_t* e);
     static void Animate(lv_timer_t* timer);
     static void OnRender(lv_event_t* e);
+    static void OnTap(lv_event_t* e);
+    void AttachTouch();
 };
 
 #endif  // BMO_DISPLAY_H
